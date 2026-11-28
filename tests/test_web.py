@@ -53,6 +53,21 @@ def test_rating_appends_annotation_and_survives_rederive(client):
     assert conn.execute("SELECT COUNT(*) FROM annotations").fetchone()[0] == 1
 
 
+def test_place_rating_is_your_latest_overall_stars(client):
+    """/api/places `rating`: your own stars, the latest 'overall' rating (the list's my-stars filter, sort and card);
+    a later comment keeps it, another attribute's rating is not it, and an unrated place has none."""
+    c, _ = client
+    a, b, *_ = [p["place_key"] for p in c.get("/api/places").json()]
+    for body in ({"attribute": "overall", "rating": 2}, {"attribute": "overall", "rating": 5},
+                 {"attribute": "overall", "comment": "nice light"}):
+        assert c.post("/api/annotations", json={"entity_key": a, **body}).status_code == 200
+    assert c.post("/api/annotations", json={"entity_key": b, "attribute": "gym", "rating": 4}).status_code == 200
+    by = {p["place_key"]: p for p in c.get("/api/places").json()}
+    assert by[a]["rating"] == 5
+    assert by[b]["rating"] is None
+    assert sum(p["rating"] is not None for p in by.values()) == 1
+
+
 def test_verify_conflict_override(client):
     c, _ = client
     (d,) = c.get("/api/verify/batch?kind=conflict").json()["items"]

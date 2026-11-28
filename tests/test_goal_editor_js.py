@@ -143,7 +143,7 @@ def test_reload_keeps_showing_the_draft_preview():
         pytest.skip("node not installed")
     src = APP_JS.read_text()
     script = f"""
-const S = {{ draft: {{ id: 'lease', rules: [1] }}, preview: null, places: [] }};
+const S = {{ draft: {{ id: 'lease', rules: [1] }}, preview: null, places: [], myRating: {{}} }};
 const goalBody = (g) => ({{ rules: g.rules }});
 const draftDirty = () => true;
 const $ = () => ({{ scrollTop: 0 }});
@@ -153,6 +153,7 @@ const renderList = () => renders.push(S.places[0].goals.lease);
 const previewDraft = () => {{ previews++; }};
 const goalDiff = () => null;
 {_function(src, 'applyGoalResults')}
+{_function(src, 'applyMyRatings')}
 {_function(src, 'loadPlaces')}
 (async () => {{
   await loadPlaces();                       // no preview of this draft yet: nothing rendered, preview asked
@@ -215,7 +216,8 @@ def test_cut_by_names_the_edited_rule_not_the_other_fails():
     assert out == ["no price for a fitting plan (1 fits)"]
 
 
-def _filtered(diff: dict | None, only: str | None, ticks: list[str]) -> list[str]:
+def _filtered(diff: dict | None, only: str | None, ticks: list[str], mystars: str = "any",
+              ratings: dict | None = None) -> list[str]:
     places = [{"place_key": "a", "label": "A", "n_active": 1, "goals": {"lease": {"status": "fail"}},
                "saved": {"lease": {"status": "pass"}}},
               {"place_key": "b", "label": "B", "n_active": 1, "goals": {"lease": {"status": "pass"}},
@@ -224,11 +226,14 @@ def _filtered(diff: dict | None, only: str | None, ticks: list[str]) -> list[str
                "saved": {"lease": {"status": "fail"}}},
               {"place_key": "d", "label": "D", "n_active": 1, "goals": {"lease": {"status": "pass"}},
                "saved": {"lease": {"status": "fail"}}}]
+    for p in places:
+        p["rating"] = (ratings or {}).get(p["place_key"])
     prelude = (f"const S = {{ goal: 'lease', places: {json.dumps(places)}, diff: {json.dumps(diff)}, only: {json.dumps(only)} }};\n"
                "const RANK = { pass: 0, needs_check: 1, no_listings: 2, fail: 3 };\n"
-               f"const $ = (s) => (s === '#q' ? {{ value: '' }} : {{ checked: false }});\n"
+               f"const $ = (s) => (s === '#q' ? {{ value: '' }} : s === '#mystars' ? {{ value: {json.dumps(mystars)} }} : {{ checked: false }});\n"
                f"const $$ = () => {json.dumps(ticks)}.map((v) => ({{ value: v, checked: true }}));")
-    return _node(["placeStatus", "filtered"], "console.log(JSON.stringify(filtered().map((p) => p.place_key)));",
+    return _node(["placeStatus", "myStarsOk", "filtered"],
+                 "console.log(JSON.stringify(filtered().map((p) => p.place_key)));",
                  prelude)
 
 
@@ -250,3 +255,33 @@ def test_added_by_names_the_loosened_rule():
                    fails: [{{ s: "fail", i: 2, f: "near" }}] }};
       console.log(JSON.stringify(cutReasons(s, {{ status: "pass", reasons: [] }}, changedRules(saved, draft))));""")
     assert out == ["walk to caltrain_stations <= 21: 23 min"]
+
+
+def test_my_stars_filter():
+    ok = _node(["myStarsOk"], """const r = [null, 1, 3, 5];
+      console.log(JSON.stringify(['any', '1', '3', '5', 'rated', 'unrated'].map((w) => r.map((x) => myStarsOk(x, w)))));""")
+    assert ok == [[True] * 4, [False, True, True, True], [False, False, True, True], [False, False, False, True],
+                  [False, True, True, True], [True, False, False, False]]
+
+
+def test_my_stars_filter_sits_on_the_status_ticks_and_keeps_cut_and_added():
+    ratings = {"b": 4, "c": 2}
+    ticks = ["pass", "needs_check", "fail"]
+    assert _filtered(None, None, ticks, "3", ratings) == ["b"]
+    assert _filtered(None, None, ticks, "rated", ratings) == ["b", "c"]
+    assert _filtered(None, None, ticks, "unrated", ratings) == ["a", "d"]
+    assert _filtered(None, None, ["pass"], "rated", ratings) == ["b"]  # on top of the ticks
+    # the draft's cut (a) and added (d) places stay listed whatever the stars
+    diff = {"kinds": {"a": "cut", "d": "added"}, "why": {"a": ["x"], "d": ["y"]}, "cut": 1, "added": 1}
+    assert _filtered(diff, None, ticks, "4", ratings) == ["a", "b", "d"]
+
+
+def test_my_rating_sort_is_high_to_low_unrated_last_and_a_click_overrides_a_stale_list():
+    out = _node(["myRatingKey", "applyMyRatings"], """const ps = [{ place_key: 'a', rating: null }, { place_key: 'b', rating: 2 },
+        { place_key: 'c', rating: 5 }];
+      applyMyRatings(ps, { a: 3 });  // a rating clicked this session, the server list still without it
+      const k = (p) => myRatingKey(p)[0];
+      console.log(JSON.stringify([...ps].sort((x, y) => k(x) - k(y)).map((p) => [p.place_key, p.rating])));""")
+    assert out == [["c", 5], ["a", 3], ["b", 2]]
+    out = _node(["myRatingKey"], "console.log(JSON.stringify([null, 1, 5].map((r) => myRatingKey({ rating: r })[0])));")
+    assert out == [0, -1, -5]  # sorted ascending: 5 first, unrated last

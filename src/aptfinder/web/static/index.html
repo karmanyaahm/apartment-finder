@@ -35,7 +35,7 @@
               <option value="beds">beds</option>
               <option value="sqft">sqft (large to small)</option>
               <option value="sqftpp" hidden>sqft per person (large to small)</option>
-              <option value="rating">rating</option>
+              <option value="rating">my rating (high to low)</option>
               <option value="nice">nice-to-haves</option>
               <option value="net">net commute (low to high)</option>
               <option value="parking">parking cost (low to high)</option>
@@ -52,6 +52,9 @@
           <label title="Places whose plans are known but none that fits the goal is an offer: no price for a fitting plan (e.g. 'Ask for pricing'), or every fitting plan marked unavailable"><input type="checkbox" class="st" value="no_listings"> no listings</label>
           <label title="Places with nothing usable known: no plan, beds or price (e.g. a RentCafe property that lists no floor plan)"><input type="checkbox" class="st" value="incomplete"> incomplete data</label>
           <label><input type="checkbox" id="inactive"> inactive</label>
+          <label title="Your own stars (the drawer's overall rating), on top of the status ticks">my stars
+            <select id="mystars"><option value="any">any</option><option value="1">★1+</option><option value="2">★2+</option><option value="3">★3+</option><option value="4">★4+</option><option value="5">★5</option><option value="rated">rated only</option><option value="unrated">unrated only</option></select>
+          </label>
         </div>
         <div id="goal-editor" class="goal-editor"></div>
       </div>

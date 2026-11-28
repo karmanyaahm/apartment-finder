@@ -234,6 +234,7 @@ function readView() {
     sort: $("#sort").value, agg: $("#agg").value,
     statuses: $$(".st").filter((c) => c.checked).map((c) => c.value),
     inactive: $("#inactive").checked,
+    mystars: $("#mystars").value,
   };
 }
 function applyView(f) {
@@ -242,6 +243,7 @@ function applyView(f) {
   if (has("#agg", f.agg)) $("#agg").value = f.agg;
   if (Array.isArray(f.statuses)) $$(".st").forEach((c) => { c.checked = f.statuses.includes(c.value); });
   if (f.inactive != null) $("#inactive").checked = !!f.inactive;
+  $("#mystars").value = has("#mystars", f.mystars) ? f.mystars : "any";
 }
 function loadView() {
   let v = null;
@@ -819,10 +821,30 @@ function failChip(x) {
 }
 
 /* ---------------------------------------------------------------- list */
+// Your own stars: the drawer's "overall" rating, the latest one (/api/places `rating`; there is no site rating).
+// The "my stars" select: any, at least N (1-5), rated only, unrated only.
+function myStarsOk(rating, want) {
+  if (!want || want === "any") return true;
+  if (want === "rated") return !!rating;
+  if (want === "unrated") return !rating;
+  return (rating || 0) >= +want;
+}
+// the "my rating" sort: high to low, unrated last
+function myRatingKey(p) {
+  return [-(p.rating || 0)];
+}
+// A rating clicked in this session shows on the list at once, even while the server still answers from the list
+// computed before it (X-Updating): pk -> stars, laid over every list loaded afterwards
+S.myRating = {};
+function applyMyRatings(places, mine) {
+  for (const p of places) if (p.place_key in mine) p.rating = mine[p.place_key];
+}
+
 function filtered() {
   const q = $("#q").value.trim().toLowerCase();
   const sts = new Set($$(".st").filter((c) => c.checked).map((c) => c.value));
   const showInactive = $("#inactive").checked;
+  const mine = $("#mystars").value;
   // what a place must have is the goal's rules; the list shows the places whose status is ticked
   return S.places.filter((p) => {
     const kind = S.diff?.kinds[p.place_key];
@@ -834,6 +856,7 @@ function filtered() {
     // most no-listings and incomplete-data places have no active listing at all: their own tick shows them,
     // inactive or not
     if (!kind && !showInactive && !p.n_active && st !== "no_listings" && st !== "incomplete") return false;
+    if (!kind && !myStarsOk(p.rating, mine)) return false;  // your own stars, on top of the status ticks
     if (q) {
       const hay = [p.label, p.address, p.city, p.sources, p.title, p.operator].join(" ").toLowerCase();
       if (!hay.includes(q)) return false;
@@ -864,7 +887,7 @@ function sorted(list) {
     // complete sums first, then those with unknown terms (by what is known), then none
     // complete, then partial (mean / median of the known trips), then a total missing a time, then no time at all
     net: (p) => { const n = netCommute(p); return n && n.v != null ? [n.known < n.n ? 1 : 0, n.v] : [n && n.known ? 2 : 3, 0]; },
-    rating: (p) => [-(p.rating || 0)], nice: (p) => [-(Math.max(0, ...Object.values(p.goals).map((g) => g.nice_score || 0)))],
+    rating: (p) => myRatingKey(p), nice: (p) => [-(Math.max(0, ...Object.values(p.goals).map((g) => g.nice_score || 0)))],
     // the selected goal's parking_cost (All: the lowest over goals): known costs low to high, then unknown, no parking
     parking: (p) => { const cs = parkingCosts(p); const k = cs.filter((c) => c.usd != null).map((c) => c.usd);
       return k.length ? [0, Math.min(...k)] : [cs.some((c) => !c.none) ? 1 : 2, 0]; },
@@ -992,7 +1015,9 @@ function buildingFact(b, fails = []) {
   return `<span${mk || ` title="${esc(`${b.evidence} (${b.source})`)}"`}>${esc(text)} <span class="muted">(${esc(b.source)})</span></span>`;
 }
 
-function stars(n) { return n ? `<span class="stars" title="${n}/5">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>` : ""; }
+function stars(n, mine) {
+  return n ? `<span class="stars" title="${mine ? "your rating: " : ""}${n}/5">${"★".repeat(n)}${"☆".repeat(5 - n)}${mine ? ' <small class="muted">mine</small>' : ""}</span>` : "";
+}
 
 function renderList() {
   // "price / bed" sorts by $/person under a goal with people, as its cards show
@@ -1028,7 +1053,7 @@ function renderList() {
     const kind = S.diff?.kinds[p.place_key];
     const cutBy = kind ? `<div class="diff-why ${kind}">${kind === "cut" ? "cut by" : "added by (failed under the saved goal)"}: ${esc(S.diff.why[p.place_key].join(" · "))}</div>` : "";
     return `<div class="card ${(st === "fail" || st === "incomplete") && !kind ? "dim" : ""} ${kind || ""} ${S.selected === p.place_key ? "sel" : ""}" data-pk="${esc(p.place_key)}">
-      <h4>${esc(p.label)} ${stars(p.rating)}</h4>
+      <h4>${esc(p.label)} ${stars(p.rating, true)}</h4>
       <div class="facts">
         ${facts}
         <span>${esc(p.sources)}</span>${p.n_active ? "" : '<span style="color:var(--bad)">inactive</span>'}
@@ -1270,6 +1295,7 @@ function wireDrawer(pk) {
     const attr = box.dataset.attr;
     $$(".rate button", box).forEach((b) => b.addEventListener("click", async () => {
       await post("api/annotations", { entity_key: pk, attribute: attr, rating: +b.dataset.rate });
+      if (attr === "overall") { S.myRating[pk] = +b.dataset.rate; applyMyRatings(S.places, S.myRating); renderList(); }
       await refreshAfterWrite(pk); toast(`Rated ${attr} ${b.dataset.rate}/5`);
     }));
     $("form", box).addEventListener("submit", async (e) => {
@@ -2335,6 +2361,7 @@ function apifyCredit(a) {
 // it is until that answer comes.
 async function loadPlaces() {
   S.places = await api("api/places");
+  applyMyRatings(S.places, S.myRating);
   const sc = $("#cards").scrollTop;  // a reload (after a compute run, or closing Verify) keeps the list where it was
   if (S.draft && draftDirty()) {
     const pv = S.preview;
@@ -2358,7 +2385,7 @@ async function boot() {
   selectGoal(savedGoal("lease") ? "lease" : "all");
   $$("#base-switch button").forEach((b) => b.addEventListener("click", () => setBase(b.dataset.base)));
   $("#q").addEventListener("input", renderList);
-  ["#sort", "#agg", "#inactive", ...$$(".st")].forEach((el) => {
+  ["#sort", "#agg", "#inactive", "#mystars", ...$$(".st")].forEach((el) => {
     const node = typeof el === "string" ? $(el) : el;
     node.addEventListener("input", () => { saveView(); renderList(); });
   });
