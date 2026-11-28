@@ -420,7 +420,7 @@ const opt = (v, label, sel) => `<option value="${esc(v)}"${String(v) === String(
 const FIELD_LABEL = { price: "price", price_month: "price / month", price_per_bed: "price / bed", price_per_person: "price / person", beds: "beds", baths: "baths",
   sqft: "sqft", term: "term", furnished: "furnished", private_bath: "private bath", kind: "kind", restriction: "who may rent",
   parking_included: "parking included", parking_spots: "parking spots", parking_usd_month: "parking $/month",
-  building_units: "units in building", is_apartment_building: "apartment building" };
+  building_units: "units in building", is_apartment_building: "apartment building", my_rating: "my stars" };
 const fieldName = (f) => FIELD_LABEL[f] || f.replace(/_/g, " ");
 // one rule row's inputs; each input names the path it sets in data-p ("value", "options.0.max", ...); `part` is
 // "rules" (must-haves) or "nice"

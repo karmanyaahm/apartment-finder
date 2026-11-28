@@ -50,6 +50,22 @@ def test_editing_a_goal_changes_its_results(client):
     assert conn.execute("SELECT COUNT(*) FROM annotations WHERE entity_type = 'goal'").fetchone()[0] == 1
 
 
+def test_my_rating_rule_reads_your_overall_stars_and_unrated_needs_check(client):
+    c, _ = client
+    pks = [p["place_key"] for p in c.get("/api/places").json()]
+    hi, lo = pks[0], pks[1]
+    c.post("/api/annotations", json={"entity_key": hi, "attribute": "overall", "rating": 4})
+    c.post("/api/annotations", json={"entity_key": lo, "attribute": "overall", "rating": 2})
+    c.post("/api/annotations", json={"entity_key": pks[2], "attribute": "gym", "rating": 5})  # not overall
+    r = c.post("/api/goals", json={"label": "liked", "rules": [{"type": "min", "field": "my_rating", "value": 3}],
+                                    "nice": []})
+    assert r.status_code == 200
+    by = {p["place_key"]: p["goals"]["liked"] for p in c.get("/api/places").json()}
+    assert by[hi]["status"] == "pass" and by[lo]["status"] == "fail"
+    assert by[pks[2]]["status"] == "needs_check"
+    assert any("my_rating unknown" in x for x in by[pks[2]]["reasons"])
+
+
 def test_new_goal_appears_in_evaluate_all(client):
     c, db = client
     body = {"label": "3bd near Meta", "rules": [

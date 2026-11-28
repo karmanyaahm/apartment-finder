@@ -428,8 +428,9 @@ def combine(statuses: list[str]) -> str:
 # building_units: how many units the building has (filter.building; 1 = a house), the same for every listing there
 # price_per_person: price_month / the goal's `people` (a goal-level number, e.g. 3 roommates in a 4bd), derived at
 # evaluate time; under a goal without people it is needs_check
+# my_rating: your own stars for the place (its latest 'overall' rating in the drawer, 1-5; unrated is unknown)
 NUMERIC_FIELDS = ["price", "price_month", "price_per_bed", "price_per_person", "beds", "baths", "sqft",
-                  "parking_spots", "parking_usd_month", "building_units"]
+                  "parking_spots", "parking_usd_month", "building_units", "my_rating"]
 # is_apartment_building: filter.building (True: 5+ units or an apartment-building type with no house type; False:
 # a house type; else unknown), the same for every listing there
 EQUALS_FIELDS: dict[str, list[Any]] = {"term": ["short", "long"], "furnished": [True, False],
