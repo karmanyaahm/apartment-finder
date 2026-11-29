@@ -221,7 +221,11 @@ def route_items(conn: sqlite3.Connection, items: list[tuple[str, Point, str]],
     results: list[dict[str, Any]] = []
     error, sent = None, 0
     depart_at = int(next_departure(DEPART).timestamp())  # one departure for the whole run
+    run_cap = load_caps()["max_calls_per_run"]
     for pk, p, mode in items:
+        if sent >= run_cap:  # checked before each gate call, as well as up front (refusal)
+            error = f"this run's cap of {run_cap} requests reached (max_calls_per_run, config/modemix.toml)"
+            break
         try:
             results.append(route_one(conn, pk, located[pk], p, mode, depart_at))
             sent += 1

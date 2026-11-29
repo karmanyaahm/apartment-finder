@@ -101,6 +101,15 @@ def test_gate_refusal_sends_and_logs_nothing(seeded):
     assert conn.execute("SELECT COUNT(*) FROM api_calls WHERE provider = 'modemix'").fetchone()[0] == 0
 
 
+def test_run_cap_checked_before_each_call(seeded, monkeypatch):
+    db, conn, gate, pk = seeded
+    caps = {**modemix.load_caps(), "max_calls_per_run": 2}
+    monkeypatch.setattr(modemix, "load_caps", lambda: caps)
+    loc = {pk: tuple(conn.execute("SELECT lat, lon FROM places WHERE place_key = ?", (pk,)).fetchone())}
+    res = modemix.route_items(conn, modemix.plan(conn, [pk]), loc)
+    assert len(gate.calls) == 2 and res["requests"] == 2 and "cap of 2" in res["error"]
+
+
 def test_refusal_up_front(seeded):
     db, conn, gate, pk = seeded
     assert modemix.refusal(4, conn, {"key": True, "left": 3, "cap": 40}).startswith("4 requests is more than the gate")

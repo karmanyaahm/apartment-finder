@@ -1160,13 +1160,13 @@ function modemixTable(d) {
       ? `<span class="reason needs_check" title="ModeMix found no route: unknown, not a fail">needs check: ${esc(v.no_route_reason || "no route")}</span>`
       : `<b>${mins(v.minutes)}</b> min`;
     const tr = v.legs?.[0]?.transfers;
-    return `<tr><th>${esc(pt.split(":")[1])}</th><td>${esc(MODE_LABEL[m] || m)}</td><td class="nowrap">${t}</td>
+    return `<tr><th>${esc(pt.split(":")[1])}</th><td>${esc(m === "bike_train_bike" ? "bike + transit" : MODE_LABEL[m] || m)}</td><td class="nowrap">${t}</td>
       <td class="small">${esc(v.summary || "")}${tr ? ` <span class="muted">(${tr} transfer${tr === 1 ? "" : "s"})</span>` : ""}</td>
       <td class="nowrap">${g && g.minutes != null ? srcMin(g) : '<span class="muted">–</span>'}</td>
       <td class="muted small nowrap">${esc((v.computed_at || "").slice(0, 10))}</td></tr>`;
   }).join("");
-  return `<div class="scroll-x"><table><tr><th>ModeMix</th><th>mode</th><th>minutes</th><th>legs</th><th>Google / KNN</th><th>routed</th></tr>${rows}</table></div>
-    <p class="muted small">ModeMix: door to door, the fastest route, departing next Tuesday 8:30. A separate source: goals and KNN ranges read Google and estimates only.</p>`;
+  return `<div class="scroll-x"><table><tr><th>ModeMix</th><th>mode</th><th>minutes</th><th>legs</th><th title="the time the Google/KNN table shows for the same target and mode">Google / KNN / est.</th><th>routed</th></tr>${rows}</table></div>
+    <p class="muted small">ModeMix: door to door, the fastest route, departing next Tuesday 8:30; bike + transit may ride buses and light rail as well as Caltrain. A separate source: goals and KNN ranges read Google and estimates only.</p>`;
 }
 
 function nearestBlock(d) {
