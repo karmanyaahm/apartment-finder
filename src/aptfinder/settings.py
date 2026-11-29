@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 ROOT = Path(os.environ.get("APTF_ROOT", Path(__file__).resolve().parents[2]))
 load_dotenv(ROOT / ".env")
+# ModeMix's key lives only in its gate's own file (src/modemix_gate); never in this process, even if .env names one
+for _k in [k for k in os.environ if k.upper().startswith("MODEMIX")]:
+    del os.environ[_k]
 
 # Your own config lives in config/ (gitignored); without it the committed config.example/ is used.
 CONFIG_DIR = Path(os.environ.get("APTF_CONFIG") or (ROOT / "config" if (ROOT / "config").is_dir() else ROOT / "config.example"))
