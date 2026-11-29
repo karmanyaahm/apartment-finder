@@ -32,6 +32,8 @@ from ..filter import goals as goalstore
 from ..filter.rules import AGGS, EQUALS_FIELDS, KNOWN_FIELDS, NUMERIC_FIELDS, RULE_TYPES
 from ..plans import inherit_baths, plan_image, site_drawings
 from ..plans import plan_key as _plan_key
+from ..modemix import gate_status as modemix_gate_status
+from ..modemix import latest as modemix_latest
 from ..store import append_annotation, append_check, append_link, connect, init_db
 from ..store.models import CHECKABLE_FIELDS
 
@@ -285,6 +287,15 @@ class SampleRunIn(BaseModel):
     label: str = ""
     confirm_elements: int  # the dry run's element count: this run's cap
     confirm_left: int | None = None  # more than TYPED_CONFIRM_OVER elements: the elements left this month, typed
+
+
+class ModemixIn(BaseModel):
+    scope: str = "list"  # as SampleIn: list (place_keys), zone, candidates
+    place_keys: list[str] | None = None
+
+
+class ModemixRunIn(ModemixIn):
+    confirm_requests: int  # typed by hand, at any size: must equal the plan's request count
 
 
 INTERRUPTED = "interrupted: the dashboard restarted mid-run"
@@ -667,6 +678,8 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
             "point_sets": {k: {"label": v.label or k} for k, v in load_point_sets().items()},
             "attributes": DEFAULT_ATTRIBUTES,
             "google": bool(settings.secret("GOOGLE_MAPS_API_KEY")),
+            # the ModeMix gate has a key on this machine (it alone knows it; the app asks it, for free)
+            "modemix": redact is None and bool(modemix_gate_status().get("key")),
             "readonly": redact is not None,  # the redacted view refuses every write: the goal editor is read-only
             "areas": area_zones(),
         }
@@ -870,6 +883,8 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
             "websites": websites(out_listings),
             "listings": out_listings,
             "matrix": matrix,
+            # ModeMix door-to-door trips ('point|mode'), a separate provider: shown, never judged
+            "modemix": modemix_latest(conn, place_key),
             "nearest": nearest,
             "annotations": anns,
             # other places within 300 m, for a manual merge of a duplicate building
@@ -1417,6 +1432,105 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
             r["params"] = json.loads(r["params"] or "{}")
             r["counts"] = json.loads(r["counts"] or "{}")
         return rows
+
+    # ------------------------------------------------------------------ ModeMix (aptfinder.modemix, through its gate)
+    # A separate provider: its trips are shown in the drawer and never judged (filter.best_trips skips them). The
+    # app holds no key: the gate subprocess does, with its own hard cap; config/modemix.toml is the app's own caps.
+    @app.post("/api/modemix/place/{place_key}")
+    def modemix_place(place_key: str) -> dict[str, Any]:
+        """The drawer's 'Route with ModeMix': the place's configured targets x modes not routed yet (at most 4
+        requests), sent one by one; already routed pairs are not asked again (each request is billed)."""
+        from .. import modemix
+
+        loc = located()
+        base = place_key.split("~", 1)[0]
+        pk = base if base in loc else place_key  # a stay place reads its building's trips
+        if pk not in loc:
+            raise HTTPException(404, "no such located place")
+        items = modemix.plan(conn, [pk], loc)
+        if items:
+            why = modemix.refusal(len(items), conn)
+            if why:
+                raise HTTPException(429, why + "; nothing was sent")
+            res = modemix.route_items(conn, items, loc)
+        else:
+            res = {"requests": 0, "new_trips": 0, "results": [], "error": None}
+        if res["error"]:
+            raise HTTPException(502, f"{res['error']} ({res['requests']} requests sent, {res['new_trips']} trips kept; "
+                                     "not retried)")
+        return {**res, "trips": modemix.latest(conn, place_key), "gate": modemix.gate_status()}
+
+    @app.post("/api/modemix/dry_run")
+    def modemix_dry_run(body: ModemixIn) -> dict[str, Any]:
+        """The Pipeline panel's ModeMix run, planned: exact requests (one per place, target and mode not routed yet),
+        their cost, the gate's remaining budget and whether the run may start. Nothing is sent."""
+        from collections import Counter
+
+        from .. import modemix
+
+        keys = _compute_places(SampleIn(scope=body.scope, place_keys=body.place_keys))
+        items = modemix.plan(conn, keys, located())
+        gate, use = modemix.gate_status(), modemix.usage(conn)
+        n = len(items)
+        by_pair = Counter(f"{p.name} × {m}" for _, p, m in items)
+        return {"scope": len(keys), "places": len({pk for pk, _, _ in items}), "requests": n,
+                "cost_usd": round(n * use["price"], 3), "price": use["price"], "by_pair": dict(by_pair),
+                "pairs": [f"{p.name} × {m}" for p, m in modemix.pairs()], "max_km": modemix.load_caps()["max_km"],
+                "gate": {k: gate.get(k) for k in ("used", "cap", "left", "key", "error")}, "usage": use,
+                "refusal": modemix.refusal(n, conn, gate) if n else None}
+
+    @app.post("/api/modemix/run")
+    def modemix_run(body: ModemixRunIn) -> dict[str, Any]:
+        """Start the planned run in this process's job slot (the one /api/compute/status reports and deploy.sh waits
+        on). The plan is made again here; the typed count must equal it, and the whole run must fit the gate's budget
+        and the caps up front (never a partial run at a cap). Sequential, stops at the first error, no retries."""
+        from .. import modemix
+        from ..store import finish_run, start_run
+
+        loc = located()
+        keys = _compute_places(SampleIn(scope=body.scope, place_keys=body.place_keys))
+        items = modemix.plan(conn, keys, loc)
+        n = len(items)
+        if not n:
+            raise HTTPException(400, "nothing to route: every place in scope has its ModeMix trips")
+        if body.confirm_requests != n:
+            raise HTTPException(400, f"type the request count to confirm: the plan is {n} requests now "
+                                     f"(typed {body.confirm_requests}); run the dry run again")
+        why = modemix.refusal(n, conn)
+        if why:
+            raise HTTPException(400, why + "; nothing was sent")
+        price = modemix.usage(conn)["price"]
+        places = len({pk for pk, _, _ in items})
+        with lock:
+            if job["state"] == "running":
+                raise HTTPException(409, "a computation is already running")
+            job.clear()
+            job.update(state="running", spec={"point": ", ".join(modemix.load_caps()["targets"]),
+                                              "mode": ", ".join(modemix.load_caps()["modes"]), "provider": "modemix"},
+                       places=n, done=0, new_trips=0, started=time.time())
+
+        def work() -> None:
+            wconn = connect(db_path)
+            try:
+                run = start_run(wconn, "commute", "modemix", {"from": "dashboard", "scope": body.scope,
+                                                             "places": places, "requests": n})
+                res = modemix.route_items(wconn, items, loc, progress=lambda d, t: job.update(done=d, new_trips=t))
+                finish_run(wconn, run, "error" if res["error"] else "ok",
+                           {"places": places, "new_trips": res["new_trips"], "api_calls": res["requests"]},
+                           est_cost=round(res["requests"] * price, 3), error=res["error"])
+                final = {"state": "error" if res["error"] else "done",
+                         "result": {"places": n, "places_done": res["requests"], "new_trips": res["new_trips"],
+                                    "api_calls": res["requests"], "error": res["error"]}}
+            except BaseException as e:  # noqa: BLE001
+                final = {"state": "error", "result": {"error": str(e) or repr(e)}}
+            finally:
+                wconn.close()
+            with lock:
+                invalidate()
+                job.update(final, finished=time.time())
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True, "requests": n}
 
     # ------------------------------------------------------------------ KNN cells and Google sampling (Pipeline panel)
     # The checked cells (destination x mode) decide which pairs get KNN ranges (filter.knn) and which pairs a sample

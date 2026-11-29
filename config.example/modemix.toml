@@ -1,0 +1,13 @@
+# ModeMix: a paid multimodal router, $0.005 per request, every request billed (no batch, no sandbox).
+# The app never holds its key or URL: every request goes through the gate subprocess (src/modemix_gate), which keeps
+# its own machine-wide ledger and hard cap (a file only you edit; see design.md). These are the app's own limits,
+# checked against the `api_calls` log (provider modemix) before each gate call: the first of the two layers.
+# A config/ without this file uses this one.
+monthly_call_cap = 100        # calendar month, UTC
+max_calls_per_run = 60        # one dashboard run (the drawer's button is at most targets x modes)
+price_per_request_usd = 0.005
+# One request per place, target and mode: door to door, the fastest route kept.
+# ModeMix modes: transit = walk + transit, bike_train_bike = bike + transit (our names, config/point_sets.toml).
+targets = ["Downtown Palo Alto", "Rengstorff industrial complex"]   # commute_targets point names
+modes = ["transit", "bike_train_bike"]
+max_km = 30                   # straight line; farther places are not sent (ModeMix covers a region)

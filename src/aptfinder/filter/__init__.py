@@ -46,8 +46,9 @@ def best_trips(conn: sqlite3.Connection, located: dict[str, tuple[float, float]]
     out: dict[str, dict[tuple[str, str], dict[str, Any]]] = _Trips(dict)
     rows = conn.execute("""
         SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER (
-            PARTITION BY place_key, point_id, mode, provider ORDER BY id DESC) rn FROM trips t) WHERE rn = 1
-    """).fetchall()
+            PARTITION BY place_key, point_id, mode, provider ORDER BY id DESC) rn FROM trips t
+            WHERE provider != 'modemix') WHERE rn = 1
+    """).fetchall()  # ModeMix is a separate provider (aptfinder.modemix): shown in the drawer, never judged
     if located is None:
         located = {pk: (la, lo) for pk, la, lo in
                    conn.execute("SELECT place_key, lat, lon FROM places WHERE lat IS NOT NULL")}

@@ -1149,6 +1149,26 @@ function matrixTable(d) {
     <p class="muted small">Minutes, coloured by source: ${SRC_LEGEND}. Hover a cell for its source and legs.</p>`;
 }
 
+// ModeMix door-to-door trips (a separate provider: shown here, never in goals or KNN), beside the Google/KNN time
+function modemixTable(d) {
+  const mm = d.modemix || {};
+  const keys = Object.keys(mm);
+  if (!keys.length) return S.meta.modemix ? '<p class="muted small">ModeMix: not routed yet.</p>' : "";
+  const rows = keys.sort().map((k) => {
+    const v = mm[k], [pt, m] = k.split("|"), g = d.matrix[k];
+    const t = v.minutes == null
+      ? `<span class="reason needs_check" title="ModeMix found no route: unknown, not a fail">needs check: ${esc(v.no_route_reason || "no route")}</span>`
+      : `<b>${mins(v.minutes)}</b> min`;
+    const tr = v.legs?.[0]?.transfers;
+    return `<tr><th>${esc(pt.split(":")[1])}</th><td>${esc(MODE_LABEL[m] || m)}</td><td class="nowrap">${t}</td>
+      <td class="small">${esc(v.summary || "")}${tr ? ` <span class="muted">(${tr} transfer${tr === 1 ? "" : "s"})</span>` : ""}</td>
+      <td class="nowrap">${g && g.minutes != null ? srcMin(g) : '<span class="muted">–</span>'}</td>
+      <td class="muted small nowrap">${esc((v.computed_at || "").slice(0, 10))}</td></tr>`;
+  }).join("");
+  return `<div class="scroll-x"><table><tr><th>ModeMix</th><th>mode</th><th>minutes</th><th>legs</th><th>Google / KNN</th><th>routed</th></tr>${rows}</table></div>
+    <p class="muted small">ModeMix: door to door, the fastest route, departing next Tuesday 8:30. A separate source: goals and KNN ranges read Google and estimates only.</p>`;
+}
+
 function nearestBlock(d) {
   const entries = Object.entries(d.nearest);
   if (!entries.length) return '<p class="muted small">Not computed.</p>';
@@ -1277,10 +1297,11 @@ async function openPlace(pk) {
     <h3>${isStay ? "Furnished stays" : "Floor plans"}</h3>${planTable}
     ${listingTable}
     <h3>Price history (per month)</h3>${historyChart([...d.listings].sort((a, b) => b.history.length - a.history.length).slice(0, 8))}
-    <h3>Commute <button id="route-btn" class="small">${S.meta.google ? "Route with Google" : "Recompute (estimate)"}</button></h3>
+    <h3>Commute <button id="route-btn" class="small">${S.meta.google ? "Route with Google" : "Recompute (estimate)"}</button>
+      ${S.meta.modemix ? '<button id="modemix-btn" class="small" title="Door to door transit and bike + transit to the ModeMix targets, one paid request ($0.005) per target and mode not routed yet">Route with ModeMix</button>' : ""}</h3>
     <p id="route-status" class="small">${esc(S.routeMsg?.[pk] || "")}</p>
     ${S.meta.google ? "" : '<p class="muted small">No GOOGLE_MAPS_API_KEY on the server: only straight-line estimates can be computed here.</p>'}
-    ${S.meta.google ? `<p class="muted small">Routes every target by every mode (about 20 Google calls). Google is metered and capped per month (config/google.toml); when the cap is reached routing stops and the straight-line estimates stay.</p>` : ""}${matrixTable(d)}
+    ${S.meta.google ? `<p class="muted small">Routes every target by every mode (about 20 Google calls). Google is metered and capped per month (config/google.toml); when the cap is reached routing stops and the straight-line estimates stay.</p>` : ""}${matrixTable(d)}${modemixTable(d)}
     <h3>Nearby</h3>${nearestBlock(d)}
     <h3>Your notes & ratings</h3>${attributesBlock(d, pk)}
     ${pipelineBlock(d.pipeline)}
@@ -1290,6 +1311,7 @@ async function openPlace(pk) {
 }
 
 function wireDrawer(pk) {
+  wireModemix(pk);
   // ratings and comments are about the building, shared by every goal: no goal_id (old rows may carry one)
   $$("#drawer .attr").forEach((box) => {
     const attr = box.dataset.attr;
@@ -1391,6 +1413,29 @@ function wireDrawer(pk) {
     try { await refreshAfterWrite(pk); }
     catch (err) { say(S.routeMsg[pk] + " Reloading the drawer failed: " + err.message); }
     finally { const b = $("#route-btn"); if (b && b.textContent === "Routing…") { b.disabled = false; b.textContent = label; } }
+  });
+}
+
+// Route with ModeMix: the gate sends one paid request per target and mode not routed yet; the result shows at once
+function wireModemix(pk) {
+  $("#modemix-btn")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    const say = (msg) => { (S.routeMsg ||= {})[pk] = msg; const el = $("#route-status"); if (el && S.selected === pk) el.textContent = msg; };
+    if (!confirm("Route this place with ModeMix? Up to 4 paid requests ($0.005 each); pairs already routed are not asked again.")) return;
+    btn.disabled = true; btn.textContent = "Routing…"; say("");
+    let r;
+    try {
+      r = await post(`api/modemix/place/${encodeURIComponent(pk)}`);
+    } catch (err) {
+      say("ModeMix: " + err.message); toast(S.routeMsg[pk], 8000);
+      btn.disabled = false; btn.textContent = "Route with ModeMix";
+      return;
+    }
+    const g = r.gate || {};
+    say(r.requests ? `ModeMix: ${r.requests} request${r.requests === 1 ? "" : "s"}, ${r.new_trips} new trip${r.new_trips === 1 ? "" : "s"} (gate: ${g.used ?? "?"} of ${g.cap ?? "?"} used).`
+      : "ModeMix: every target and mode is already routed for this place; nothing was sent.");
+    toast(S.routeMsg[pk]);
+    try { await openPlace(pk); } catch (err) { say(S.routeMsg[pk] + " Reloading the drawer failed: " + err.message); }
   });
 }
 
@@ -1924,6 +1969,7 @@ function computeBlock() {
     <button id="c-run" class="accent hidden">Run</button> <span id="c-hint" class="muted hidden">type both numbers to unlock</span>
     <div id="c-out" class="muted"></div>
     <div id="c-job" class="muted"></div>
+    ${modemixRunBlock(n)}
     <details id="c-log-box"><summary>Recent computations (each Google call and matrix element is also logged)</summary><div id="c-log">…</div></details></div>`;
 }
 // "Do I still need to sample?" (/api/knn/status): per ticked cell, for the current search results and for every place
@@ -2116,7 +2162,60 @@ function computeSpec() {
   return { method: $("input[name=s-method]:checked").value, pct: +$("#s-pct").value, radius_m: +$("#s-radius").value,
     scope, place_keys: scope === "list" ? filtered().map((p) => p.place_key) : null };
 }
+// ModeMix over a scope: one paid request ($0.005) per place, target and mode not routed yet. The dry run shows the
+// exact count and cost and the gate's budget; Run unlocks only when that count is typed, at any size.
+function modemixRunBlock(n) {
+  return `<div id="mm" class="mm-run"><p><b>ModeMix</b> (door to door: transit and bike + transit, $0.005 a request; a separate source, never in goals or KNN). Of:
+    <label><input type="radio" name="mm-scope" value="list" checked> current search results (${n})</label>
+    <label><input type="radio" name="mm-scope" value="zone"> every place in a walk zone</label>
+    <label><input type="radio" name="mm-scope" value="candidates"> search candidates</label></p>
+    <button id="mm-dry">ModeMix dry run</button>
+    <span id="mm-confirm" class="hidden">to run, type the request count (<b id="mm-want"></b>) <input id="mm-n" type="number" class="num-count"></span>
+    <button id="mm-run" class="accent hidden" disabled>Run ModeMix</button>
+    <div id="mm-out" class="muted"></div></div>`;
+}
+function wireModemixRun() {
+  let dry = null;
+  const out = $("#mm-out");
+  if (!out) return;
+  const spec = () => { const scope = $("input[name=mm-scope]:checked").value;
+    return { scope, place_keys: scope === "list" ? filtered().map((p) => p.place_key) : null }; };
+  const reset = () => { dry = null; $("#mm-run").classList.add("hidden"); $("#mm-confirm").classList.add("hidden"); };
+  $$("input[name=mm-scope]").forEach((el) => el.addEventListener("change", () => { reset(); out.textContent = ""; }));
+  $("#mm-n").addEventListener("input", () => { $("#mm-run").disabled = !dry || +$("#mm-n").value !== dry.requests; });
+  $("#mm-dry").addEventListener("click", async () => {
+    reset();
+    out.textContent = "Planning (nothing is sent)…";
+    try {
+      const d = await post("api/modemix/dry_run", spec());
+      const g = d.gate || {}, u = d.usage;
+      const rows = Object.entries(d.by_pair).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("");
+      out.innerHTML = `${d.scope} places in scope, ${d.places} not routed yet: <b>${d.requests}</b> ModeMix requests, <b>$${d.cost_usd.toFixed(3)}</b> ($${d.price} each)
+        · gate: ${g.key ? `${g.used} of ${g.cap} used, <b>${g.left}</b> left` : `<span class="reason fail">no key on this server${g.error ? ": " + esc(g.error) : ""}</span>`}
+        · this month ${u.calls}/${u.cap} (config/modemix.toml), at most ${u.run_cap} a run · within ${d.max_km} km
+        ${rows ? `<div class="scroll-x"><table><tr><th>target × mode</th><th>requests</th></tr>${rows}</table></div>` : ""}
+        ${d.refusal ? `<div class="reason fail">Cannot run: ${esc(d.refusal)}</div>` : ""}`;
+      if (d.requests > 0 && !d.refusal) {
+        dry = { requests: d.requests };
+        $("#mm-want").textContent = d.requests; $("#mm-n").value = "";
+        $("#mm-confirm").classList.remove("hidden");
+        $("#mm-run").textContent = `Run ModeMix: ${d.requests} requests, $${d.cost_usd.toFixed(3)}`;
+        $("#mm-run").classList.remove("hidden"); $("#mm-run").disabled = true;
+      } else if (!d.requests) out.innerHTML += "<br>Nothing to route: every place in scope has its ModeMix trips.";
+    } catch (e) { out.textContent = "Dry run failed: " + e.message; }
+  });
+  $("#mm-run").addEventListener("click", async () => {
+    if (!dry || +$("#mm-n").value !== dry.requests) return;
+    $("#mm-run").classList.add("hidden");
+    try {
+      await post("api/modemix/run", { ...spec(), confirm_requests: +$("#mm-n").value });
+      dry = null; $("#mm-confirm").classList.add("hidden");
+      pollCompute();
+    } catch (e) { out.textContent = "Not started: " + e.message; }
+  });
+}
 function wireCompute() {
+  wireModemixRun();
   let dry = null;
   const out = $("#c-out");
   const reset = () => { dry = null; ["#c-run", "#c-confirm", "#c-hint"].forEach((id) => $(id).classList.add("hidden")); };

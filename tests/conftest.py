@@ -23,6 +23,18 @@ def no_network_credit(monkeypatch):
     monkeypatch.setattr("aptfinder.intake.apify.reread_usd", lambda run_id: None)  # settle keeps the at-end value
 
 
+@pytest.fixture(autouse=True)
+def no_modemix_gate(monkeypatch):
+    """App tests never run the ModeMix gate subprocess (the gate also refuses its real transport under pytest): a test
+    that needs it patches `aptfinder.modemix.call_gate` with a fake."""
+    from aptfinder import modemix
+
+    def refuse(args, payload=None):
+        raise modemix.ModemixError("the ModeMix gate is not run in tests")
+
+    monkeypatch.setattr(modemix, "call_gate", refuse)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_precheck: run intake.precheck.precheck itself (stubs passed in)")
 
