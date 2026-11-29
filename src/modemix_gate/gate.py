@@ -3,8 +3,9 @@
     python -m modemix_gate route    < request.json   ({"origin": [lat, lon], "destination": [lat, lon], "mode", "depart_at"})
     python -m modemix_gate status [--json]
 
-Only this module knows the key (a file outside every checkout, chmod 600) and the URL. The ledger and the cap are
-files shared by every checkout on this machine; the cap is a plain integer only the user edits. Every attempt counts
+Only this module knows the key and the URL. The key is the one `MODEMIX_API=` line of the project's `.env` (read here,
+never loaded into any environment; the app's settings drop it). The ledger and the cap are files shared by every
+checkout on this machine; the cap is a plain integer only the user edits. Every attempt counts
 (any HTTP status, a timeout, a network error): the row is written, under a file lock, before the request is sent.
 There are no retries of any kind. The real transport refuses to run with any non-default file path, or under pytest.
 """
@@ -28,7 +29,10 @@ import httpx
 HOME = Path.home()
 DEFAULT_LEDGER = HOME / ".local" / "state" / "aptf-modemix" / "ledger.sqlite"
 DEFAULT_CAP = HOME / ".config" / "aptf-modemix" / "cap"
-DEFAULT_KEY = HOME / ".config" / "aptf-modemix" / "key"
+# the project root, as aptfinder.settings resolves it (APTF_ROOT, else the checkout this package sits in)
+ROOT = Path(os.environ.get("APTF_ROOT", Path(__file__).resolve().parents[2]))
+DEFAULT_ENV = ROOT / ".env"
+KEY_VAR = "MODEMIX_API"
 _URL = "https://api.modemix.io/v1/directions"
 _HOST = "api.modemix.io"
 TIMEOUT_S = 45.0
@@ -82,16 +86,20 @@ def read_cap(path: Path) -> int:
 
 
 def read_key(path: Path) -> str:
+    """The value of the one MODEMIX_API= line of the .env at `path`; no other line is read into anything."""
     try:
-        st = path.stat()
+        lines = path.read_text().splitlines()
     except FileNotFoundError:
-        raise GateError("no_key", "no ModeMix key on this machine: nothing is sent") from None
-    if st.st_mode & 0o077:
-        raise GateError("key_mode", "the key file is readable by group or others (chmod 600 it): nothing is sent")
-    key = path.read_text().strip()
-    if not key:
-        raise GateError("no_key", "the key file is empty: nothing is sent")
-    return key
+        lines = []
+    for line in lines:
+        name, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and name.strip() == KEY_VAR:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1].strip()
+            if value:
+                return value
+    raise GateError("no_key", f"{KEY_VAR} not set in .env ({path}): nothing is sent")
 
 
 def validate(req: Any) -> dict[str, Any]:
@@ -145,20 +153,20 @@ def compact_routes(routes: Any) -> list[dict[str, Any]]:
 
 
 class Gate:
-    def __init__(self, ledger_path: Path | None = None, cap_path: Path | None = None, key_path: Path | None = None,
+    def __init__(self, ledger_path: Path | None = None, cap_path: Path | None = None, env_path: Path | None = None,
                  transport: httpx.BaseTransport | None = None):
         if transport is None:
             # the real key and URL only ever run against the one shared ledger and cap
-            if ledger_path is not None or cap_path is not None or key_path is not None:
-                raise GateError("refused", "the real transport runs only with the default ledger, cap and key files")
+            if ledger_path is not None or cap_path is not None or env_path is not None:
+                raise GateError("refused", "the real transport runs only with the default ledger, cap and .env files")
             if os.environ.get("PYTEST_CURRENT_TEST"):
                 raise GateError("refused", "the real ModeMix transport is refused under pytest")
         elif (ledger_path is None or Path(ledger_path) == DEFAULT_LEDGER or cap_path is None
-              or Path(cap_path) == DEFAULT_CAP or key_path is None or Path(key_path) == DEFAULT_KEY):
-            raise GateError("refused", "a fake transport needs its own ledger, cap and key files")
+              or Path(cap_path) == DEFAULT_CAP or env_path is None or Path(env_path) == DEFAULT_ENV):
+            raise GateError("refused", "a fake transport needs its own ledger, cap and .env files")
         self.ledger = Path(ledger_path or DEFAULT_LEDGER)
         self.cap_path = Path(cap_path or DEFAULT_CAP)
-        self.key_path = Path(key_path or DEFAULT_KEY)
+        self.env_path = Path(env_path or DEFAULT_ENV)
         self.transport = transport
 
     # ---------------------------------------------------------------- ledger
@@ -219,7 +227,7 @@ class Gate:
     # ---------------------------------------------------------------- the one request
     def route(self, raw: Any) -> dict[str, Any]:
         req = validate(raw)
-        key = read_key(self.key_path)  # before a slot is reserved: no key, nothing counted
+        key = read_key(self.env_path)  # before a slot is reserved: no key, nothing counted
         row, used, cap = self.reserve(req)
         out: dict[str, Any] = {"used": used, "cap": cap}
         client = httpx.Client(transport=self.transport or httpx.HTTPTransport(retries=0), timeout=TIMEOUT_S,
@@ -265,7 +273,7 @@ class Gate:
             cap, cap_error = None, e.message
         key = ""
         try:
-            key = read_key(self.key_path)
+            key = read_key(self.env_path)
             key_ok, key_error = True, None
         except GateError as e:
             key_ok, key_error = False, e.message
@@ -302,7 +310,7 @@ def _emit(obj: dict[str, Any]) -> None:
 def real_status() -> dict[str, Any]:
     """Read-only (no request, no reservation), so it reads the real files under pytest too."""
     g = Gate.__new__(Gate)
-    g.ledger, g.cap_path, g.key_path, g.transport = DEFAULT_LEDGER, DEFAULT_CAP, DEFAULT_KEY, None
+    g.ledger, g.cap_path, g.env_path, g.transport = DEFAULT_LEDGER, DEFAULT_CAP, DEFAULT_ENV, None
     return g.status()
 
 

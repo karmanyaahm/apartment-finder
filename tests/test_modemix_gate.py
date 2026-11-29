@@ -37,10 +37,8 @@ OK_BODY = {"routes": [
 
 def make(tmp_path, handler, cap=5, key=KEY):
     (tmp_path / "cap").write_text(f"{cap}\n")
-    kp = tmp_path / "key"
-    if key is not None:
-        kp.write_text(key + "\n")
-        kp.chmod(0o600)
+    kp = tmp_path / ".env"
+    kp.write_text("APTF_OTHER=1\n" + (f"MODEMIX_API={key}\n" if key is not None else ""))
     calls = []
 
     def h(request):
@@ -146,12 +144,24 @@ def test_no_key_refuses_before_a_slot(tmp_path):
     g, calls = make(tmp_path, lambda r: httpx.Response(200, json=OK_BODY), key=None)
     with pytest.raises(G.GateError) as e:
         g.route(req())
-    assert e.value.code == "no_key" and not calls and g.used() == 0
-    (tmp_path / "key").write_text(KEY)
-    (tmp_path / "key").chmod(0o644)
+    assert e.value.code == "no_key" and "MODEMIX_API not set in .env" in e.value.message
+    assert not calls and g.used() == 0
+    (tmp_path / ".env").unlink()  # a worktree without .env
     with pytest.raises(G.GateError) as e:
         g.route(req())
-    assert e.value.code == "key_mode" and g.used() == 0
+    assert e.value.code == "no_key" and "MODEMIX_API not set in .env" in e.value.message and g.used() == 0
+
+
+def test_key_is_only_the_one_env_line(tmp_path, monkeypatch):
+    p = tmp_path / ".env"
+    p.write_text("# c\nAPIFY_TOKEN=a\nMODEMIX_API_OLD=no\nexport MODEMIX_API = \"k1\"\n")
+    monkeypatch.delenv("MODEMIX_API", raising=False)
+    monkeypatch.delenv("MODEMIX_API_OLD", raising=False)
+    assert G.read_key(p) == "k1"
+    assert "MODEMIX_API" not in os.environ and "MODEMIX_API_OLD" not in os.environ  # read, never loaded
+    p.write_text("MODEMIX_API=\n")
+    with pytest.raises(G.GateError):
+        G.read_key(p)
 
 
 def test_lock_holds_the_cap_under_concurrency(tmp_path):
@@ -178,7 +188,7 @@ def test_real_transport_refuses_overrides_and_pytest(tmp_path):
     assert "pytest" in e.value.message
     fake = httpx.MockTransport(lambda r: httpx.Response(200, json=OK_BODY))
     with pytest.raises(G.GateError):
-        G.Gate(G.DEFAULT_LEDGER, tmp_path / "cap", tmp_path / "key", transport=fake)  # a fake never on the real ledger
+        G.Gate(G.DEFAULT_LEDGER, tmp_path / "cap", tmp_path / ".env", transport=fake)  # a fake never on the real ledger
 
 
 def test_subprocess_refuses_under_pytest():
