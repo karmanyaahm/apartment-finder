@@ -89,6 +89,7 @@
         verify = app "aptf-verify";
         eval = app "aptf-eval";
         media = app "aptf-media";
+        fiber = app "aptf-fiber";
         tunnel = { type = "app"; program = "${tunnel}/bin/aptf-tunnel"; };
       };
       devShells.${system}.default = pkgs.mkShell {

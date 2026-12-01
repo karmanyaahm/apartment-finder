@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import pipeline, settings, verify
+from .. import fiber, pipeline, settings, verify
 from ..areas import in_walk_zone
 from ..areas import zones as area_zones
 from ..config import Goal, load_goals, load_operators, load_point_sets, load_points
@@ -460,6 +460,7 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
             "(SELECT MAX(id) FROM geocodes), "  # a geocoded address can move a place (places view)
             "(SELECT MAX(id) FROM annotations WHERE entity_type = 'goal')").fetchone()
         cfg = tuple(f.stat().st_mtime_ns for f in sorted(settings.CONFIG_DIR.rglob("*")) if f.is_file())
+        cfg += fiber.signature()  # the fiber reference file and the census block cache (aptf-fiber)
         return tuple(row[:3]) + cfg, tuple(row[3:10]), row[10]
 
     def version_of(name: str, raw: tuple[tuple, tuple, Any]) -> tuple[tuple, tuple]:
@@ -743,6 +744,7 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
                  for (s, m), t in nearest_by_set(tr).items() if s != "commute_targets"}
             for pk, tr in trips.items()})
         files = media_files()
+        fcache = fiber.load_cache()
         out = []
         for p in all_places().values():
             pk = p["place_key"]
@@ -769,6 +771,8 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
                 "building_units": place_building_units(parsed),
                 "rating": (a.get("overall") or {}).get("rating"),
                 "user_status": (a.get("status") or {}).get("comment"),
+                # FCC fiber providers in its census block (aptf-fiber): null unknown, [] none reported
+                **fiber.place_fiber(p, fcache),
             })
         return out
 
@@ -827,6 +831,7 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
         place["restriction"] = place_restriction(parsed, latest_annotations("place", place_key).get(place_key, {}))
         place["parking"] = place_parking(parsed)
         place["building_units"] = place_building_units(parsed)
+        place.update(fiber.place_fiber(place))
         res = results()
         trips = all_trips().get(place_key, {})
         out_listings = []

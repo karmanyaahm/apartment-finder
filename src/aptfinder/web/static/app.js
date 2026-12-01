@@ -107,7 +107,8 @@ const COLORS = () => {
   return { pass: cs.getPropertyValue("--pass").trim(), needs_check: cs.getPropertyValue("--check").trim(),
     no_listings: cs.getPropertyValue("--none").trim(), fail: cs.getPropertyValue("--fail").trim(),
     incomplete: cs.getPropertyValue("--incomplete").trim(),
-    cut: cs.getPropertyValue("--cut").trim(), added: cs.getPropertyValue("--added").trim() };
+    cut: cs.getPropertyValue("--cut").trim(), added: cs.getPropertyValue("--added").trim(),
+    fiber: cs.getPropertyValue("--fiber").trim() };
 };
 
 /* ---------------------------------------------------------------- map */
@@ -128,7 +129,7 @@ function initMap() {
   legend.onAdd = () => {
     const d = L.DomUtil.create("div", "legend");
     const c = COLORS();
-    d.innerHTML = `<i style="background:${c.pass}"></i>pass<br><i style="background:${c.needs_check}"></i>needs check<br><i style="background:${c.no_listings};opacity:.6"></i>no listings<br><i style="background:${c.fail};opacity:.5"></i>fail<br><i style="background:${c.incomplete};opacity:.4"></i>incomplete data<br><i style="background:${c.cut}"></i>cut by the draft<br><i style="background:${c.added}"></i>added by the draft`;
+    d.innerHTML = `<i style="background:${c.pass}"></i>pass<br><i style="background:${c.needs_check}"></i>needs check<br><i style="background:${c.no_listings};opacity:.6"></i>no listings<br><i style="background:${c.fail};opacity:.5"></i>fail<br><i style="background:${c.incomplete};opacity:.4"></i>incomplete data<br><i style="background:${c.cut}"></i>cut by the draft<br><i style="background:${c.added}"></i>added by the draft<br><i style="background:transparent;border:2px solid ${c.fiber};box-sizing:border-box"></i>ring: fiber in census block`;
     return d;
   };
   legend.addTo(map);
@@ -207,10 +208,11 @@ function drawMarkers(list) {
     const kind = S.diff?.kinds[p.place_key];  // cut / added by the unsaved draft
     const dim = (st === "fail" || st === "no_listings" || st === "incomplete") && !kind;  // muted: nothing to rent here (yet)
     const m = L.circleMarker([p.lat, p.lon], {
-      radius: dim ? 6 : 9, color: "#fff", weight: kind ? 3 : 2, fillColor: kind ? c[kind] : c[st],
+      // a purple ring: the FCC reports fiber in its census block (fiberText); the fill stays the goal status
+      radius: dim ? 6 : 9, color: p.fiber?.length ? c.fiber : "#fff", weight: kind || p.fiber?.length ? 3 : 2, fillColor: kind ? c[kind] : c[st],
       fillOpacity: kind ? 0.95 : st === "fail" ? 0.45 : st === "no_listings" ? 0.6 : st === "incomplete" ? 0.4 : 0.95, opacity: dim ? 0.5 : 1,
     }).bindTooltip(() => (p.photo ? `<img class="tip-photo" src="${esc(p.photo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : "")
-      + `${esc(p.label)}<br>${esc(STATUS_LABEL[st])}${kind === "cut" ? " · cut by the draft" : kind === "added" ? " · added by the draft" : ""}`);
+      + `${esc(p.label)}<br>${esc(STATUS_LABEL[st])}${kind === "cut" ? " · cut by the draft" : kind === "added" ? " · added by the draft" : ""}<br>${esc(fiberText(p))}`);
     m.baseStyle = { radius: m.options.radius, weight: m.options.weight, color: m.options.color,
       opacity: m.options.opacity, fillOpacity: m.options.fillOpacity };
     m.on("click", () => openPlace(p.place_key));
@@ -1015,6 +1017,33 @@ function buildingFact(b, fails = []) {
   return `<span${mk || ` title="${esc(`${b.evidence} (${b.source})`)}"`}>${esc(text)} <span class="muted">(${esc(b.source)})</span></span>`;
 }
 
+// FCC fiber-to-the-premises providers in the place's census block (aptf-fiber, place.fiber): "fiber: AT&T 5G";
+// null = block not looked up (unknown, never "no fiber"); "~" when the pin is blurred (no street number), so the
+// block is only near the place. Block level: the unit itself is confirmed on broadbandmap.fcc.gov.
+const FCC_MAP = "https://broadbandmap.fcc.gov/home";
+const speed = (mbps) => (mbps >= 1000 ? `${+(mbps / 1000).toFixed(1)}G` : `${mbps}M`);
+const shortIsp = (name) => name.replace(/,? (LLC|Inc\.?|Communications|Broadband|Telecom)\b.*$/i, "");
+function fiberText(p) {
+  if (p.fiber == null) return "fiber ?";
+  const near = p.fiber_approx ? "~ " : "";
+  if (!p.fiber.length) return `${near}no fiber in block`;
+  return `${near}fiber: ${p.fiber.map((f) => `${shortIsp(f.provider)} ${speed(f.down)}`).join(" · ")}`;
+}
+function fiberFact(p) {
+  const tip = p.fiber == null ? "census block not looked up yet (aptf-fiber blocks): unknown"
+    : `FCC reported, census-block level${p.fiber_approx ? "; approximate: the pin is blurred, so a block near the place" : ""}`;
+  return `<span class="${p.fiber?.length ? "fiber" : "muted"}" title="${esc(tip)}">${esc(fiberText(p))}</span>`;
+}
+function fiberBox(p) {
+  const note = `<p class="muted small">FCC reported (Broadband Data Collection, June 2026 data), census-block level${p.fiber_approx
+    ? "; this place has no street address (its pin is blurred), so this is the block near the pin, not necessarily the unit's" : ""}.
+    Confirm the unit at <a href="${FCC_MAP}" target="_blank" rel="noopener noreferrer">broadbandmap.fcc.gov ↗</a>.</p>`;
+  if (p.fiber == null) return `<h3>Fiber</h3><p class="small muted">Unknown: this place's census block is not looked up yet (aptf-fiber blocks). Unknown is not "no fiber".</p>${note}`;
+  if (!p.fiber.length) return `<h3>Fiber</h3><p class="small">${p.fiber_approx ? "~ " : ""}No fiber-to-the-premises provider reported in this block.</p>${note}`;
+  return `<h3>Fiber${p.fiber_approx ? " (approximate)" : ""}</h3><table><tr><th>provider</th><th>down / up (Mbps)</th><th>locations in block</th></tr>
+    ${p.fiber.map((f) => `<tr><td>${esc(f.provider)}</td><td>${num(f.down)} / ${num(f.up)}</td><td>${num(f.locs)}</td></tr>`).join("")}</table>${note}`;
+}
+
 function stars(n, mine) {
   return n ? `<span class="stars" title="${mine ? "your rating: " : ""}${n}/5">${"★".repeat(n)}${"☆".repeat(5 - n)}${mine ? ' <small class="muted">mine</small>' : ""}</span>` : "";
 }
@@ -1047,7 +1076,7 @@ function renderList() {
       : `<span${bm || am}>beds ?</span>`;
     const facts = `${priceFacts(p, fails)}
         <span>${bb}</span>
-        ${limitFacts(p, fails)}${netFact(p, fails)}${parkingFact(p.parking, fails)}${S.goal !== "all" ? parkingCostFact(p.goals[S.goal]?.parking_cost) : ""}${buildingFact(p.building_units, fails)}`;
+        ${limitFacts(p, fails)}${netFact(p, fails)}${parkingFact(p.parking, fails)}${S.goal !== "all" ? parkingCostFact(p.goals[S.goal]?.parking_cost) : ""}${buildingFact(p.building_units, fails)}${fiberFact(p)}`;
     const rxb = restrictionBadge(p.restriction, fails);
     const extra = rxb + fails.filter((x) => !x.used).map(failChip).join("");
     const kind = S.diff?.kinds[p.place_key];
@@ -1285,9 +1314,10 @@ async function openPlace(pk) {
     <h2>${esc(label)} ${restrictionBadge(p.restriction)} ${stars(d.annotations.filter((a) => a.attribute === "overall" && a.rating).slice(-1)[0]?.rating)}</h2>
     ${(d.websites || []).length ? `<div class="website">${d.websites.map((w) => `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">🌐 ${esc(w.site)} ↗</a>`).join(" ")}</div>` : '<div class="website muted small">no website found yet</div>'}
     <div class="muted small">${esc(p.address || "address unknown")} ${p.city ? "· " + esc(p.city) : ""} · ${esc(pk)}</div>
-    ${p.parking || p.building_units ? `<div class="small facts">${buildingFact(p.building_units)}${parkingFact(p.parking)}</div>` : ""}
+    <div class="small facts">${buildingFact(p.building_units)}${parkingFact(p.parking)}${fiberFact(p)}</div>
     <h3>Goals</h3>${goals}
     ${whoMayRent(d, p)}
+    ${fiberBox(p)}
     ${photos.length ? `<h3>Photos (${photos.length})</h3><div class="media">${photos.join("")}</div>` : '<p class="muted small">No photos from any source.</p>'}
     ${relatedBox}
     ${(d.nearby || []).length ? `<details class="merge small"><summary>Same building as a nearby place? Merge…</summary>

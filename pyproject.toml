@@ -32,6 +32,7 @@ aptf-verify = "aptfinder.verify.cli:main"
 aptf-web = "aptfinder.web.cli:main"
 aptf-eval = "aptfinder.eval.cli:main"
 aptf-media = "aptfinder.media:main"
+aptf-fiber = "aptfinder.fiber:main"
 aptf-modemix-gate = "modemix_gate.gate:main"
 
 [build-system]

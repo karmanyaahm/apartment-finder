@@ -54,3 +54,10 @@ def conn(tmp_path):
     init_db(c)
     yield c
     c.close()
+
+
+@pytest.fixture(autouse=True)
+def no_live_block_cache(tmp_path, monkeypatch):
+    """Tests never read the census block cache in data/ (aptf-fiber blocks): every place's fiber is unknown unless
+    a test writes its own cache."""
+    monkeypatch.setattr("aptfinder.fiber.cache_path", lambda: tmp_path / "census_blocks_cache.json")
