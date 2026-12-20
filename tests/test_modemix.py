@@ -18,6 +18,7 @@ from aptfinder.web.app import create_app
 
 DPA = "commute_targets:Downtown Palo Alto"
 REN = "commute_targets:Rengstorff industrial complex"
+REAL_CALL_GATE = modemix.call_gate  # taken at import, before conftest swaps it out; used only with subprocess.run faked
 
 ROUTE = {"duration_seconds": 1860, "distance_meters": 9100, "transfers": 1,
          "legs": [{"type": "walk", "vehicle": None, "line": None, "duration_seconds": 360, "distance_meters": 400},
@@ -165,3 +166,40 @@ def test_web_drawer_dry_run_and_typed_run(seeded):
     log = c.get("/api/compute/log").json()[0]
     assert log["source"] == "modemix" and log["params"]["from"] == "dashboard" and log["counts"]["api_calls"] == n
     assert c.post("/api/modemix/dry_run", json={"scope": "zone"}).json()["requests"] == 0
+
+
+def test_gate_command_prefers_installed_script_beside_program(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    prog = bindir / ".aptf-web-wrapped"
+    prog.write_text("")
+    monkeypatch.setattr(modemix.sys, "argv", [str(prog)])
+    monkeypatch.setattr(modemix.shutil, "which", lambda name: None)
+    assert modemix.gate_command() == [modemix.sys.executable, "-m", "modemix_gate"]  # no script: the dev fallback
+    script = bindir / "aptf-modemix-gate"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    assert modemix.gate_command() == [str(script.resolve())]
+
+
+def test_gate_without_json_names_stderr_and_did_not_run(seeded, monkeypatch):
+    conn = seeded[1]
+    import subprocess as sp
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["env"] = cmd, kw["env"]
+        return sp.CompletedProcess(cmd, 1, stdout="", stderr="Traceback ...\nModuleNotFoundError: No module named modemix_gate\n")
+
+    monkeypatch.setattr(modemix.subprocess, "run", fake_run)
+    monkeypatch.setattr(modemix, "call_gate", REAL_CALL_GATE)
+    monkeypatch.setenv("MODEMIX_API", "secret")
+    with pytest.raises(modemix.ModemixError) as e:
+        modemix.call_gate(["status", "--json"])
+    assert "exit 1" in str(e.value) and "No module named modemix_gate" in str(e.value)
+    assert not any(k.upper().startswith("MODEMIX") for k in seen["env"])
+    st = modemix.gate_status()
+    assert st["ran"] is False and st["key"] is False
+    msg = modemix.refusal(1, conn, st)
+    assert msg.startswith("the ModeMix gate did not run:") and "no key" not in msg
+    assert "no key" in modemix.refusal(1, conn, {"used": 0, "cap": 40, "left": 40, "key": False})

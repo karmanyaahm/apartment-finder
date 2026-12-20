@@ -1481,7 +1481,7 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
         return {"scope": len(keys), "places": len({pk for pk, _, _ in items}), "requests": n,
                 "cost_usd": round(n * use["price"], 3), "price": use["price"], "by_pair": dict(by_pair),
                 "pairs": [f"{p.name} × {m}" for p, m in modemix.pairs()], "max_km": modemix.load_caps()["max_km"],
-                "gate": {k: gate.get(k) for k in ("used", "cap", "left", "key", "error")}, "usage": use,
+                "gate": {k: gate.get(k) for k in ("used", "cap", "left", "key", "ran", "error")}, "usage": use,
                 "refusal": modemix.refusal(n, conn, gate) if n else None}
 
     @app.post("/api/modemix/run")

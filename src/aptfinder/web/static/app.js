@@ -2221,7 +2221,7 @@ function wireModemixRun() {
       const g = d.gate || {}, u = d.usage;
       const rows = Object.entries(d.by_pair).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("");
       out.innerHTML = `${d.scope} places in scope, ${d.places} not routed yet: <b>${d.requests}</b> ModeMix requests, <b>$${d.cost_usd.toFixed(3)}</b> ($${d.price} each)
-        · gate: ${g.key ? `${g.used} of ${g.cap} used, <b>${g.left}</b> left` : `<span class="reason fail">no key on this server${g.error ? ": " + esc(g.error) : ""}</span>`}
+        · gate: ${g.key ? `${g.used} of ${g.cap} used, <b>${g.left}</b> left` : `<span class="reason fail">${g.ran === false ? "did not run" : "no key on this server"}${g.error ? ": " + esc(g.error) : ""}</span>`}
         · this month ${u.calls}/${u.cap} (config/modemix.toml), at most ${u.run_cap} a run · within ${d.max_km} km
         ${rows ? `<div class="scroll-x"><table><tr><th>target × mode</th><th>requests</th></tr>${rows}</table></div>` : ""}
         ${d.refusal ? `<div class="reason fail">Cannot run: ${esc(d.refusal)}</div>` : ""}`;

@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tomllib
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from . import settings
@@ -30,7 +32,7 @@ from .store import append_trip, now_iso
 
 PROVIDER = "modemix"
 DEPART = "weekday_0830"  # as Google's transit: next_departure('weekday_0830'), the next Tuesday 08:30 Pacific
-GATE = [sys.executable, "-m", "modemix_gate"]
+GATE_SCRIPT = "aptf-modemix-gate"
 GATE_TIMEOUT_S = 120
 
 
@@ -55,11 +57,24 @@ def load_caps() -> dict[str, Any]:
         return tomllib.load(f)
 
 
+def gate_command() -> list[str]:
+    """How to start the gate: the installed `aptf-modemix-gate` beside the running program (the Nix build, whose
+    wrapper puts the package on sys.path itself, so a bare `sys.executable -m modemix_gate` finds no module), else
+    on PATH, else `sys.executable -m modemix_gate` (uv and dev runs)."""
+    sibling = Path(sys.argv[0]).resolve().parent / GATE_SCRIPT if sys.argv and sys.argv[0] else None
+    if sibling is not None and sibling.is_file() and os.access(sibling, os.X_OK):
+        return [str(sibling)]
+    found = shutil.which(GATE_SCRIPT)
+    if found:
+        return [found]
+    return [sys.executable, "-m", "modemix_gate"]
+
+
 def call_gate(args: list[str], payload: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the gate once and return its JSON. Never passes a MODEMIX* variable on (it has none to pass)."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("MODEMIX")}
     try:
-        p = subprocess.run(GATE + args, input=json.dumps(payload) if payload is not None else "", text=True,
+        p = subprocess.run(gate_command() + args, input=json.dumps(payload) if payload is not None else "", text=True,
                            capture_output=True, timeout=GATE_TIMEOUT_S, env=env)
     except subprocess.TimeoutExpired:
         raise ModemixError(f"the ModeMix gate did not answer in {GATE_TIMEOUT_S} s", sent=True) from None
@@ -67,7 +82,9 @@ def call_gate(args: list[str], payload: dict[str, Any] | None = None) -> dict[st
     try:
         out = json.loads(lines[-1])
     except (IndexError, ValueError):
-        raise ModemixError(f"the ModeMix gate gave no JSON (exit {p.returncode})", sent=True) from None
+        tail = (p.stderr or "").strip()[-200:]
+        raise ModemixError(f"the ModeMix gate gave no JSON (exit {p.returncode})" + (f": {tail}" if tail else ""),
+                           sent=True) from None
     if not isinstance(out, dict):
         raise ModemixError("the ModeMix gate gave no JSON object", sent=True)
     return out
@@ -78,7 +95,7 @@ def gate_status() -> dict[str, Any]:
     try:
         return call_gate(["status", "--json"])
     except ModemixError as e:
-        return {"used": None, "cap": None, "left": 0, "key": False, "error": str(e)}
+        return {"used": None, "cap": None, "left": 0, "key": False, "ran": False, "error": str(e)}
 
 
 def usage(conn: sqlite3.Connection, month: str | None = None) -> dict[str, Any]:
@@ -172,6 +189,8 @@ def refusal(n: int, conn: sqlite3.Connection, gate: dict[str, Any] | None = None
     """Why a run of n requests may not start (checked whole, up front: a run never stops part way at a cap)."""
     gate = gate if gate is not None else gate_status()
     use = usage(conn)
+    if gate.get("ran") is False:  # the gate failed to start or answer: says nothing about the key
+        return f"the ModeMix gate did not run: {gate.get('error')}"
     if not gate.get("key"):
         return "the ModeMix gate has no key on this machine" + (f" ({gate['error']})" if gate.get("error") else "")
     left = gate.get("left") or 0
