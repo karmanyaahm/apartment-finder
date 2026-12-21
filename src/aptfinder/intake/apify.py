@@ -132,7 +132,8 @@ def run_actor(actor: str, run_input: dict[str, Any], *, max_items: int, max_char
         raise SpendRefused(f"{actor}: estimated ${est_usd:.2f} (residential proxy, billed after the run) is more "
                            f"than the ${max_charge_usd:.2f} the guard allows; no run started")
     with _client() as c:
-        params: dict[str, Any] = {"maxItems": max_items, "maxTotalChargeUsd": max_charge_usd}
+        # Apify's own timeout a little past ours, so the actor's default (often 3600 s) never cuts a long run first
+        params: dict[str, Any] = {"maxItems": max_items, "maxTotalChargeUsd": max_charge_usd, "timeout": timeout_s + 120}
         if memory_mb:
             params["memory"] = memory_mb
         r = c.post(f"/acts/{actor_path}/runs", json=run_input, params=params)

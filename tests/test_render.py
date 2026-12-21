@@ -172,3 +172,31 @@ def test_render_plans_get_a_drawing_only_from_the_page_images():
     assert match_drawing("1x1-770", d) == "https://cdn.prod.website-files.com/6a91/6b04_imgi_7_clara-770(2).png"
     assert "https://cdn.prod.website-files.com/6a91/kitchen.jpg" not in d.values()  # a room photo, not a drawing
     assert "images" in PAGE_FUNCTION and "alt" in PAGE_FUNCTION
+
+
+# ---------------------------------------------------------------- a long render is not cut by a fixed deadline
+def test_render_deadline_scales_with_sites_and_apify_gets_it(monkeypatch):
+    from aptfinder.intake import apify
+    from aptfinder.intake.render import run_timeout, site_outcome
+
+    assert run_timeout(10) == 1800 and run_timeout(53) == 45 * 53 and run_timeout(125) == 45 * 125
+    sent = {}
+
+    class C:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, path, json=None, params=None):
+            sent.update(params or {})
+            r = type("R", (), {"status_code": 201, "headers": {}})()
+            r.json = lambda: {"data": {"id": "x", "status": "SUCCEEDED", "defaultDatasetId": "d"}}
+            return r
+
+    monkeypatch.setattr(apify, "guard", lambda usd: usd)
+    monkeypatch.setattr(apify, "_client", C)
+    monkeypatch.setattr(apify, "_get_json", lambda c, path, **k: [])
+    apify.run_actor("a/b", {}, max_items=1, max_charge_usd=0.5, timeout_s=run_timeout(53))
+    assert sent["timeout"] == 45 * 53 + 120  # Apify's own limit past ours: its 3600 s default would cut first
+    # a site the stopped run never reached is retried, and says why
+    o = site_outcome("https://a.example/", [], [], "", run_status="ABORTED")
+    assert o["outcome"] == "not_returned" and "ABORTED" in o["error"]
+    assert "no item" in site_outcome("https://a.example/", [], [], "")["error"]

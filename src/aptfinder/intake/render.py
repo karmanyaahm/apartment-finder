@@ -328,6 +328,12 @@ DONE = {"ok", "no_plans"}  # done until stale
 TRANSIENT = {"blocked", "timeout", "empty", "not_returned", "error", "not_read"}  # picked again first
 STATE_OF = {"ok": "complete", "no_plans": "empty"}  # area state (retires old plans); any other outcome: failed
 MIN_TEXT = 200  # rendered text shorter than this is `empty`
+SECS_PER_SITE = 45  # run deadline per site: CPU-bound at 2 GB the crawler does about 2 pages/min, ~1.3 pages a site
+
+
+def run_timeout(n_sites: int) -> int:
+    """Seconds the render's Apify run may take: SECS_PER_SITE a site, at least 30 minutes."""
+    return max(1800, SECS_PER_SITE * n_sites)
 PAGE_BUDGET = {"start": 12000, "floorplans": 12000, "units": 6000}  # characters of each page sent to Haiku
 OUTCOME_LABEL = {"ok": "plans found", "no_plans": "rendered, no plans offered", "blocked": "blocked",
                  "timeout": "timed out", "empty": "rendered almost no text", "not_returned": "no page returned",
@@ -409,9 +415,10 @@ def select(candidates: list[str], last: dict[str, dict[str, Any]], *, retry_fail
 
 
 def site_outcome(start_url: str, pages: list[dict[str, Any]], failed: list[dict[str, Any]],
-                 log: str | None) -> dict[str, Any]:
+                 log: str | None, run_status: str = "SUCCEEDED") -> dict[str, Any]:
     """Outcome of one site's fetch before reading: `read` (pages to read), or a failure with the HTTP status and
-    the scraper's message. `pages`: the site's items; `failed`: failed requests of the whole run (`#error` items)."""
+    the scraper's message. `pages`: the site's items; `failed`: failed requests of the whole run (`#error` items).
+    A site with no item from a run that did not succeed is still `not_returned`, its error naming the run's end."""
     start = [p for p in pages if p.get("kind", "start" if not p.get("child") else "") == "start"]
     if start:
         status = start[0].get("status")
@@ -428,6 +435,9 @@ def site_outcome(start_url: str, pages: list[dict[str, Any]], failed: list[dict[
     status, msgs = log_errors(log, start_url)
     if msgs:
         return {"outcome": classify_failure(status, msgs), "http_status": status, "error": msgs[-1]}
+    if run_status != "SUCCEEDED":  # the run stopped (our deadline or cap, or Apify's) before this page
+        return {"outcome": "not_returned", "http_status": None,
+                "error": f"the Apify run ended {run_status} before this page was crawled"}
     return {"outcome": "not_returned", "http_status": None, "error": "the actor returned no item for this page"}
 
 
@@ -498,7 +508,7 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
                                 "maxRequestsPerCrawl": n_req, "maxRequestRetries": 2, "headless": True,
                                 "pageLoadTimeoutSecs": 120, "pageFunctionTimeoutSecs": 240,
                                 "waitUntil": "domcontentloaded"},
-                        max_items=2 * n_req, max_charge_usd=max_apify_usd, timeout_s=1800, memory_mb=2048,
+                        max_items=2 * n_req, max_charge_usd=max_apify_usd, timeout_s=run_timeout(len(pick)), memory_mb=2048,
                         clean=False, with_log=True,
                         est_usd=RESIDENTIAL_USD_PER_PAGE * n_req if residential else None)
     except Exception as e:  # close the run, then re-raise
@@ -519,7 +529,7 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     try:
         for sid, s in pick.items():
             its = pages.get(sid, [])
-            o = site_outcome(s["url"], its, failed, res.log)
+            o = site_outcome(s["url"], its, failed, res.log, run_status=res.status)
             followed = {u for i in its for u in i.get("followed") or []}
             info = {"http_status": o.get("http_status"), "error": o.get("error"), "pages": len(its),
                     "unit_pages": sum(i.get("kind") == "units" for i in its),

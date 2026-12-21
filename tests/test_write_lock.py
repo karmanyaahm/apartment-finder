@@ -70,7 +70,7 @@ def test_render_commits_each_site_before_the_next_claude_call(conn, tmp_path, mo
         "x", "r1", "SUCCEEDED", [{"site": s, "url": v["url"], "text": "Plan A $3,000 700 sqft"
                                   + (" This community is income restricted." if s == "b" else "")}
                                  for s, v in sites.items()], 0.0, {}, "u"))
-    monkeypatch.setattr(render, "site_outcome", lambda *a: {"outcome": "read"})
+    monkeypatch.setattr(render, "site_outcome", lambda *a, **k: {"outcome": "read"})
     monkeypatch.setattr(render, "ask", ask)
     monkeypatch.setattr(render, "check_plans", lambda answer, text: [
         {"name": "A", "unit": None, "beds": 1, "baths": 1, "sqft": 700, "price": 3000, "available": None}])
