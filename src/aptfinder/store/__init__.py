@@ -9,6 +9,7 @@ from .db import (  # noqa: F401
     append_trip,
     begin_write,
     connect,
+    exclusive,
     finish_run,
     init_db,
     now_iso,

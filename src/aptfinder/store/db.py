@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,40 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE trips ADD COLUMN o_lon REAL")
         conn.commit()
     conn.executescript(f"BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {version};\nCOMMIT;")
+
+
+_EXCLUSIVE: dict[str, tuple[Any, list]] = {}
+
+
+@contextmanager
+def exclusive(conn: sqlite3.Connection, name: str):
+    """One holder at a time, across processes and threads, of a read-then-append step (identity rebuild, commute
+    estimates, the after-intake follow-ups): a file lock `<db>.<name>.lock` beside the database, re-entrant in one
+    thread. Without it, parallel intake processes each computed the same new trips and links from the same snapshot
+    and appended them twice (test 2026-12-20). An in-memory database needs no lock."""
+    import fcntl
+    import threading
+
+    row = conn.execute("PRAGMA database_list").fetchone()
+    path = row[2] if row else ""
+    if not path:
+        yield
+        return
+    key = f"{path}.{name}.lock"
+    rl, st = _EXCLUSIVE.setdefault(key, (threading.RLock(), [0, None]))
+    with rl:
+        if st[0] == 0:
+            st[1] = open(key, "a")
+            fcntl.flock(st[1], fcntl.LOCK_EX)
+        st[0] += 1
+        try:
+            yield
+        finally:
+            st[0] -= 1
+            if st[0] == 0:
+                fcntl.flock(st[1], fcntl.LOCK_UN)
+                st[1].close()
+                st[1] = None
 
 
 def begin_write(conn: sqlite3.Connection, on_wait=None, max_s: float = 300.0) -> None:

@@ -312,15 +312,17 @@ def estimate_missing(conn: sqlite3.Connection, db_path: str, after: str = "intak
     """Free straight-line trips for the places missing one their current nearest points need (`missing_estimates`,
     the Pipeline panel's rule), logged as a `commute`/`estimate` run. Complete places are not routed again
     (`compute_all` would walk every place)."""
-    from .store import finish_run, start_run
+    from .store import exclusive, finish_run, start_run
 
-    todo = missing_estimates(conn)
-    if not todo:
-        return {"places": 0, "places_done": 0, "new_trips": 0, "error": None}
-    run = start_run(conn, "commute", "estimate", {"places": len(todo), "after": after})
-    res = compute_all(conn, build_commute(db_path, make_source("estimate")), todo)
-    finish_run(conn, run, "error" if res["error"] else "ok", {**res, "api_calls": 0}, est_cost=0.0, error=res["error"])
-    return res
+    with exclusive(conn, "followup"):  # one process at a time: parallel intakes appended the same trips twice
+        todo = missing_estimates(conn)
+        if not todo:
+            return {"places": 0, "places_done": 0, "new_trips": 0, "error": None}
+        run = start_run(conn, "commute", "estimate", {"places": len(todo), "after": after})
+        res = compute_all(conn, build_commute(db_path, make_source("estimate")), todo)
+        finish_run(conn, run, "error" if res["error"] else "ok", {**res, "api_calls": 0}, est_cost=0.0,
+                   error=res["error"])
+        return res
 
 
 def planned_legs(db_path: str, place_keys: list[str], only: tuple[str, str],

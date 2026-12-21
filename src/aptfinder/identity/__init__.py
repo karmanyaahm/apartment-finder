@@ -139,6 +139,14 @@ def range_report(conn: sqlite3.Connection) -> dict:
 
 
 def run(conn: sqlite3.Connection) -> dict[str, int]:
+    """Rebuild links; one process at a time (`store.exclusive`), so parallel intakes never append the same links."""
+    from ..store import exclusive
+
+    with exclusive(conn, "followup"):
+        return _run(conn)
+
+
+def _run(conn: sqlite3.Connection) -> dict[str, int]:
     from . import ranges, same_site
 
     rows, decisions = _decisions(conn)
