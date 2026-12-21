@@ -88,7 +88,8 @@ def test_render_skips_dead_sites_and_retry_failed_leaves_them(conn, monkeypatch,
         return ActorRun(actor=actor, run_id="r1", status="SUCCEEDED", cost_usd=0.0, charged_events=None,
                         console_url="", items=[], log="")
 
-    monkeypatch.setattr(render, "run_actor", fake)
+    monkeypatch.setattr("aptfinder.intake.apify.run_actor", fake)
+    monkeypatch.setattr(render, "spend_room", lambda sources, cap: (cap, None))
     monkeypatch.setattr(render.settings, "RAW_DIR", tmp_path)
     monkeypatch.setattr(render.identity, "run", lambda conn: None)
     res = render.render(conn, sites=[a, b])

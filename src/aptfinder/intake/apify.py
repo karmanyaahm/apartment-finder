@@ -170,11 +170,16 @@ def run_parallel(jobs: list[tuple[str, dict[str, Any], dict[str, Any]]], paralle
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as ex:
         futs = {ex.submit(lambda j=j: run_actor(j[0], j[1], **j[2])): k for k, j in enumerate(jobs)}
-        for f in as_completed(futs):
-            try:
-                yield futs[f], f.result()
-            except Exception as e:  # noqa: BLE001  one batch failing (a guard refusal, an API error) is reported
-                yield futs[f], e
+        try:
+            for f in as_completed(futs):
+                try:
+                    res = f.result()
+                except Exception as e:  # noqa: BLE001  one batch failing (a guard refusal, an API error) is reported
+                    res = e
+                yield futs[f], res
+        finally:  # the caller stopped early (an exception while ingesting): start no queued run
+            for f in futs:
+                f.cancel()
 
 
 def account_remaining_usd() -> float | None:

@@ -7,7 +7,7 @@
   aptf-intake reparse <source> <raw file> [--covers complete|partial|auto] [--changed-only]   # re-ingest saved output (free)
   aptf-intake discover-sites [--limit 5] [--dry-run]   # find websites of buildings in a station walk zone
   aptf-intake promote-sites [--limit 100] [--retry-failed] [--dry-run]
-  aptf-intake render [--site ID] [--retry-failed] [--dry-run]   # every site in the list by default
+  aptf-intake render [--site ID] [--retry-failed] [--batch 4] [--parallel 32] [--dry-run]   # every site in the list by default
   aptf-intake render-restriction [--site ID] [--parking] [--dry-run]   # who may rent (or parking), re-read from rendered pages (no Apify)
   aptf-intake find-plans [--place KEY] [--name NAME] [--limit N]   # own-site list: search + click agent (pilot)
   aptf-intake prometheus [--site ID] [--dry-run]   # Prometheus sites: one availability-JSON request each, free
@@ -181,6 +181,9 @@ def main(argv: list[str] | None = None) -> None:
                                                               "the datacenter one; billed by traffic, images skipped)")
     rd.add_argument("--partial", action="store_true", help="leave out sites in partial_skip areas and sites whose "
                                                           "last render was no_plans, dead or blocked")
+    rd.add_argument("--batch", type=int, default=4, help="sites per actor run")
+    rd.add_argument("--parallel", type=int, default=32, help="actor runs at a time (2048 MB each; the Apify cap is "
+                                                             "split across runs)")
     rd.add_argument("--dry-run", action="store_true")
     rr = sub.add_parser("render-restriction", help="read who may rent (income, senior, ...) again from the raw page "
                                                    "text of sites already rendered (Claude Haiku, no Apify)")
@@ -265,12 +268,15 @@ def main(argv: list[str] | None = None) -> None:
             left_out = skipped_sites(conn) if args.partial else {}
             res = render(conn, sites=args.site or None, model=args.model, max_claude_usd=args.max_usd,
                          max_apify_usd=args.max_usd, dry_run=args.dry_run, retry_failed=args.retry_failed,
-                         residential=args.residential, exclude=set(left_out))
+                         residential=args.residential, exclude=set(left_out), batch=args.batch,
+                         parallel=args.parallel)
             if left_out:
                 res["left_out_by_partial"] = left_out
         except Blocker as e:
             raise SystemExit(f"BLOCKED: {e}")
         print(json.dumps(res, indent=1, default=str))
+        if res.get("warnings"):
+            print("\nWARNINGS:\n  " + "\n  ".join(res["warnings"]))
         return
 
     if args.cmd == "find-plans":

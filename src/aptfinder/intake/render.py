@@ -1,13 +1,15 @@
 """Render buildings' own websites in a real browser and read their offered plans and prices with Claude Haiku.
 
-  aptf-intake render [--site ID] [--retry-failed] [--dry-run]
+  aptf-intake render [--site ID] [--retry-failed] [--batch 4] [--parallel 32] [--dry-run]
 
 Many community sites load floor plans, prices and availability with JavaScript, which the plain page fetch
 (`direct`, cheerio) never sees. This step fetches each site in the site list (`config.load_sites`) through Apify's
 `apify/playwright-scraper`: it waits for the page, clicks "view more" / "load more" / "show all" style expanders (never
 anything that applies, books, contacts or signs in: AGENTS.md rule 7), scrolls to the bottom, and also opens the
 site's own floor-plans page once, and up to MAX_UNIT_PAGES per-plan unit lists ("View apartments"), all inside the
-community's own path. Avalon sites are skipped: their page data already gives every unit exactly.
+community's own path. Avalon sites are skipped: their page data already gives every unit exactly. The sites go
+BATCH to an actor run, up to PARALLEL runs at once (the crawler is CPU-bound at 2 GB, so one long run is slow and
+parallel runs cost about the same); a batch Apify refuses to start leaves its sites `not_returned`.
 
 Each site's outcome is recorded in the run's counts (`areas['<site>#render']`): `ok`, `no_plans`, or a transient
 failure (`blocked`, `timeout`, `empty`, `not_returned`, `error`, `not_read`) with the HTTP status and the
@@ -44,8 +46,9 @@ from .. import identity, settings
 from ..config import PRECHECK_SKIP, load_sites
 from ..store import append_observation, finish_run, start_run
 from ..store.models import ObservationData
-from .apify import (RESIDENTIAL_USD_PER_PAGE, browser_proxy, classify_failure, failed_requests, log_errors,
-                    run_actor, run_record, same_url, settle)
+from .apify import (RESIDENTIAL_USD_PER_PAGE, SpendRefused, browser_proxy, classify_failure, failed_requests,
+                    log_errors, run_record, same_url, settle)
+from .base import load_sources, spend_room
 from ..plans import match_drawing
 from .direct import plan_drawings
 from .discover import SECRET_ENV, Blocker
@@ -329,11 +332,23 @@ TRANSIENT = {"blocked", "timeout", "empty", "not_returned", "error", "not_read"}
 STATE_OF = {"ok": "complete", "no_plans": "empty"}  # area state (retires old plans); any other outcome: failed
 MIN_TEXT = 200  # rendered text shorter than this is `empty`
 SECS_PER_SITE = 45  # run deadline per site: CPU-bound at 2 GB the crawler does about 2 pages/min, ~1.3 pages a site
+MIN_RUN_S = 900  # a batch's deadline is at least this: one slow page may take 120 s load + 240 s function, retried
+MEMORY_MB = 2048
+BATCH = 4  # sites per actor run: 125 sites make 32 runs
+PARALLEL = 32  # actor runs at a time: the account's 32 jobs, 32 x 2048 MB = its 64 GB (decision log 2026-12-21)
+USD_PER_S = 0.2293 / 1806.6  # observed charge of one 2048 MB run (Apify LCbZTCoUIVhpYx1Me, 2026-12-21)
+STARTUP_S = 45  # an actor run's start-up (container, browser launch) at 2 GB, about 30 to 60 s
 
 
 def run_timeout(n_sites: int) -> int:
-    """Seconds the render's Apify run may take: SECS_PER_SITE a site, at least 30 minutes."""
-    return max(1800, SECS_PER_SITE * n_sites)
+    """Seconds one render actor run (a batch) may take: SECS_PER_SITE a site, at least MIN_RUN_S."""
+    return max(MIN_RUN_S, SECS_PER_SITE * n_sites)
+
+
+def estimate_usd(n_sites: int, n_runs: int) -> float:
+    """Apify charge expected for a render: compute time (2 GB, CPU-bound, SECS_PER_SITE a site) plus each run's
+    start-up, at the observed rate."""
+    return round((SECS_PER_SITE * n_sites + STARTUP_S * n_runs) * USD_PER_S, 2)
 PAGE_BUDGET = {"start": 12000, "floorplans": 12000, "units": 6000}  # characters of each page sent to Haiku
 OUTCOME_LABEL = {"ok": "plans found", "no_plans": "rendered, no plans offered", "blocked": "blocked",
                  "timeout": "timed out", "empty": "rendered almost no text", "not_returned": "no page returned",
@@ -463,8 +478,14 @@ def site_text(pages: list[dict[str, Any]]) -> str:
 
 def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
            max_claude_usd: float = 1.0, max_apify_usd: float = 1.0, dry_run: bool = False,
-           retry_failed: bool = False, residential: bool = False, exclude: set[str] | None = None) -> dict[str, Any]:
-    """`exclude`: site ids left out (the partial refresh, `intake/partial.py`)."""
+           retry_failed: bool = False, residential: bool = False, exclude: set[str] | None = None,
+           batch: int = BATCH, parallel: int = PARALLEL) -> dict[str, Any]:
+    """`exclude`: site ids left out (the partial refresh, `intake/partial.py`). The picked sites are cut into
+    batches of `batch`, one actor run each, up to `parallel` runs at a time (`apify.run_parallel`); the Apify cap is
+    split across the runs up front, and each run's sites are read (Haiku) and stored here, one run at a time, as
+    it ends."""
+    from .apify import run_parallel
+
     all_sites = load_sites(duplicates=True)
     dups = {sid: s["duplicate_of"] for sid, s in all_sites.items() if s.get("duplicate_of")}
     marked = {} if dry_run else mark_duplicates(conn)
@@ -479,11 +500,15 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     # sites named with --site are rendered whatever their last outcome
     order = [(sid, "asked for") for sid in cands] if sites else select(cands, last, retry_failed=retry_failed)
     pick = {sid: all_sites[sid] for sid, _ in order}
+    batch = max(1, batch)
     if dry_run or not pick:
+        n_runs = -(-len(pick) // batch)
         return {"sites": [(sid, all_sites[sid]["url"], why) for sid, why in order],
                 "done": {sid: describe(last[sid]) for sid in cands if sid not in pick and sid in last},
                 "duplicates": {sid: f"duplicate of {c}" for sid, c in dups.items()}, "marked_duplicate": marked,
-                "estimated_apify_usd": round(0.003 * PAGES_PER_SITE * len(pick), 2),
+                "actor_runs": n_runs, "parallel": min(parallel, n_runs),
+                "usd_per_run": round(max_apify_usd / n_runs, 4) if n_runs else 0.0,
+                "estimated_apify_usd": estimate_usd(len(pick), n_runs),
                 "estimated_claude_usd": round(0.006 * len(pick), 2)}
     # the free precheck (DNS, one plain GET): a dead domain is recorded, not sent to Apify
     pre = precheck_many({sid: s["url"] for sid, s in pick.items()})
@@ -495,103 +520,154 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     report: dict[str, Any] = {sid: describe({**r, "at": None}) + f": {r['error']}" for sid, r in stopped.items()}
     pick = {sid: s for sid, s in pick.items() if sid not in stopped}
     run = start_run(conn, "intake", "direct", {"areas": list(areas), "render": True, "scope": "partial",
-                                               "actor": ACTOR, "model": model,
+                                               "actor": ACTOR, "model": model, "batch": batch, "parallel": parallel,
                                                "proxy": "residential" if residential else "datacenter"})
     if not pick:
         finish_run(conn, run, "ok", {"areas": per_area, "observations": 0}, est_cost=0.0)
         return {"run_id": run, "apify_usd": 0.0, "claude_usd": 0.0, "observations": 0, "sites": report,
-                "outcomes": {k[: -len("#render")]: a for k, a in per_area.items()}, "marked_duplicate": marked}
-    n_req = PAGES_PER_SITE * len(pick)
-    try:
-        res = run_actor(ACTOR, {"startUrls": [{"url": s["url"], "userData": {"site": sid}} for sid, s in pick.items()],
-                                "pageFunction": PAGE_FUNCTION, **browser_proxy(residential),
-                                "maxRequestsPerCrawl": n_req, "maxRequestRetries": 2, "headless": True,
-                                "pageLoadTimeoutSecs": 120, "pageFunctionTimeoutSecs": 240,
-                                "waitUntil": "domcontentloaded"},
-                        max_items=2 * n_req, max_charge_usd=max_apify_usd, timeout_s=run_timeout(len(pick)), memory_mb=2048,
-                        clean=False, with_log=True,
-                        est_usd=RESIDENTIAL_USD_PER_PAGE * n_req if residential else None)
-    except Exception as e:  # close the run, then re-raise
-        finish_run(conn, run, "error", {}, error=repr(e)[:500])
-        raise
-    paid = {"apify_usd": res.usage_usd, "apify_runs": [run_record(res)]}  # Apify's real charge, in counts
+                "outcomes": {k[: -len("#render")]: a for k, a in per_area.items()}, "marked_duplicate": marked,
+                "warnings": []}
+    ids = list(pick)
+    chunks = [ids[k:k + batch] for k in range(0, len(ids), batch)]
+    warnings: list[str] = []
+    paid: dict[str, Any] = {"apify_runs": []}
+    apify_cost, spent, n_obs, n_items = 0.0, 0.0, 0, 0
+    claude_err: Exception | None = None  # Claude failed: the runs still ending are kept (raw, charge), not read
     raw_dir = settings.RAW_DIR / "render"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    raw_path = raw_dir / f"run{run}.json"
-    raw_path.write_text(json.dumps({"actor": ACTOR, "apify_run": res.run_id, "status": res.status,
-                                    "cost_usd": res.cost_usd, "items": res.items, "log": res.log}))
-    failed = failed_requests(res.items)
-    pages: dict[str, list[dict[str, Any]]] = {}
-    for it in res.items:
-        if not it.get("#error") and it.get("site") in pick:
-            pages.setdefault(it["site"], []).append(it)
-    spent, n_obs = 0.0, 0
+
+    def counts() -> dict[str, Any]:
+        return {"areas": per_area, "observations": n_obs, "items": n_items, "actor_runs": len(chunks),
+                "usd_per_run": share, "warnings": warnings, **paid, "apify_usd": settle(paid["apify_runs"])}
+
+    share = 0.0
     try:
-        for sid, s in pick.items():
-            its = pages.get(sid, [])
-            o = site_outcome(s["url"], its, failed, res.log, run_status=res.status)
-            followed = {u for i in its for u in i.get("followed") or []}
-            info = {"http_status": o.get("http_status"), "error": o.get("error"), "pages": len(its),
-                    "unit_pages": sum(i.get("kind") == "units" for i in its),
-                    "pages_failed": [f"{f['url']}: {(f['messages'] or ['?'])[-1]}" for f in failed
-                                     if any(same_url(f["url"], u) for u in followed)]}
-            if o["outcome"] != "read":
-                per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": o["outcome"], **info}
-                report[sid] = describe({**o, "at": None})
+        room, why = spend_room(load_sources(), max_apify_usd)
+        if why:  # nothing may be spent: every site stays not_returned (transient)
+            raise SpendRefused(why)
+        share = round(room / len(chunks), 4)  # split up front: parallel runs together never pass the cap
+        jobs = []
+        for c in chunks:
+            n_req = PAGES_PER_SITE * len(c)
+            jobs.append((ACTOR, {"startUrls": [{"url": pick[sid]["url"], "userData": {"site": sid}} for sid in c],
+                                 "pageFunction": PAGE_FUNCTION, **browser_proxy(residential),
+                                 "maxRequestsPerCrawl": n_req, "maxRequestRetries": 2, "headless": True,
+                                 "pageLoadTimeoutSecs": 120, "pageFunctionTimeoutSecs": 240,
+                                 "waitUntil": "domcontentloaded"},
+                         {"max_items": 2 * n_req, "max_charge_usd": share, "timeout_s": run_timeout(len(c)),
+                          "memory_mb": MEMORY_MB, "clean": False, "with_log": True,
+                          "est_usd": RESIDENTIAL_USD_PER_PAGE * n_req if residential else None}))
+        results = run_parallel(jobs, parallel)
+    except SpendRefused as e:
+        results, why = iter(()), str(e)
+        warnings.append(f"no actor run started: {why}"[:300])
+        for sid in ids:
+            per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_returned",
+                                         "http_status": None, "error": f"no Apify run: {why}"[:300], "pages": 0}
+            report[sid] = f"no Apify run: {why}"[:300]
+    ran = 0
+    try:
+        for i, res in results:  # each run ingested here, one at a time, as it ends: one database writer
+            chunk = chunks[i]
+            if isinstance(res, Exception):  # refused (concurrency or memory limit, the credit guard) or failed
+                warnings.append(f"batch {i + 1} ({', '.join(chunk)}): no Apify run ({res})"[:300])
+                for sid in chunk:
+                    per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_returned",
+                                                 "http_status": None, "error": f"no Apify run: {res}"[:300],
+                                                 "pages": 0}
+                    report[sid] = describe({"outcome": "not_returned", "at": None}) + f": no Apify run ({res})"[:200]
                 continue
-            if spent >= max_claude_usd:
-                per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_read", **info}
-                report[sid] = "Claude budget reached"
-                continue
-            text = site_text(its)
-            answer, rx, cost, pk = ask(s.get("name") or sid, text, model, min(0.3, max_claude_usd - spent + 0.05))
-            spent += cost
-            plans = check_plans(answer, text)
-            addr, _ = _site_address(conn, sid, s)
-            url = next((i["url"] for i in its if i.get("child")), its[0]["url"])
-            prx = page_restriction(rx, text, s["url"])
-            ppk = page_parking(pk, text, s["url"])
-            drawings = page_drawings(its)
-            for p in plans:
-                drawing = match_drawing(p.get("unit"), drawings) or match_drawing(p["name"], drawings)
-                key = _slug(p.get("unit") or p["name"])
-                avail = _avail(p["available"], date.today()) if p.get("available") else None
-                data = ObservationData(address=addr, kind="apartment", term="long", property_name=s.get("name"),
-                                       floor_plan=p["name"], unit=p.get("unit"), beds=p.get("beds"),
-                                       baths=p.get("baths"), sqft=p.get("sqft"), available_from=avail,
-                                       furnished=p.get("furnished"),
-                                       extra={"site": sid, "platform": "render", "area": f"{sid}#render",
-                                              "available_label": p.get("available"), "model": model,
-                                              **fee_extra(p),
-                                              "clicked": sorted({c for i in its for c in i.get("clicked") or []}),
-                                              **({"floorplan_image": drawing} if drawing else {}),
-                                              **({"page_restriction": prx} if prx else {}),
-                                              **({"page_parking": ppk} if ppk else {})})
-                append_observation(conn, run, "direct", f"{sid}:r:{key}", data, url=url, price=p.get("price"),
-                                   price_basis="month" if p.get("price") else None, raw_path=str(raw_path),
-                                   commit=False)
-                n_obs += 1
-            conn.commit()  # this site's rows, before the next site's Claude call: never hold the write lock across it
-            oc = "ok" if plans else "no_plans"
-            per_area[f"{sid}#render"] = {"state": STATE_OF[oc], "items": len(plans), "outcome": oc, **info}
-            report[sid] = [_line(p) for p in plans] if plans else "no plans on the page"
-            if prx and plans:
-                report[sid].append(f"who may rent: {prx['value']}"
-                                   + (f' "{prx["evidence"]}"' if prx.get("evidence") else ""))
-    except (Blocker, subprocess.TimeoutExpired) as e:
+            ran += 1
+            apify_cost += res.cost_usd or 0.0
+            n_items += len(res.items)
+            paid["apify_runs"].append({**run_record(res), "sites": len(chunk)})
+            if res.status != "SUCCEEDED":
+                warnings.append(f"batch {i + 1} ({', '.join(chunk)}): actor run {res.status} ({res.console_url})")
+            raw_path = raw_dir / f"run{run}_{i + 1:03d}.json"  # fixed width: reread_restrictions sorts by digits
+            raw_path.write_text(json.dumps({"actor": ACTOR, "apify_run": res.run_id, "status": res.status,
+                                            "sites": chunk, "cost_usd": res.cost_usd, "items": res.items,
+                                            "log": res.log}))
+            failed = failed_requests(res.items)
+            pages: dict[str, list[dict[str, Any]]] = {}
+            for it in res.items:
+                if not it.get("#error") and it.get("site") in chunk:
+                    pages.setdefault(it["site"], []).append(it)
+            for sid in chunk:
+                s = pick[sid]
+                its = pages.get(sid, [])
+                o = site_outcome(s["url"], its, failed, res.log, run_status=res.status)
+                followed = {u for it in its for u in it.get("followed") or []}
+                info = {"http_status": o.get("http_status"), "error": o.get("error"), "pages": len(its),
+                        "unit_pages": sum(it.get("kind") == "units" for it in its),
+                        "pages_failed": [f"{f['url']}: {(f['messages'] or ['?'])[-1]}" for f in failed
+                                         if any(same_url(f["url"], u) for u in followed)]}
+                if o["outcome"] != "read":
+                    per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": o["outcome"], **info}
+                    report[sid] = describe({**o, "at": None})
+                    continue
+                if claude_err or spent >= max_claude_usd:
+                    why = f"Claude stopped: {claude_err}"[:300] if claude_err else "Claude budget reached"
+                    per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_read",
+                                                 **info, "error": why}
+                    report[sid] = why
+                    continue
+                text = site_text(its)
+                try:
+                    answer, rx, cost, pk = ask(s.get("name") or sid, text, model,
+                                               min(0.3, max_claude_usd - spent + 0.05))
+                except (Blocker, subprocess.TimeoutExpired) as e:  # keep draining the runs; raise at the end
+                    claude_err = e
+                    per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_read", **info,
+                                                 "error": f"Claude stopped: {e}"[:300]}
+                    report[sid] = f"Claude stopped: {e}"[:300]
+                    continue
+                spent += cost
+                plans = check_plans(answer, text)
+                addr, _ = _site_address(conn, sid, s)
+                url = next((it["url"] for it in its if it.get("child")), its[0]["url"])
+                prx = page_restriction(rx, text, s["url"])
+                ppk = page_parking(pk, text, s["url"])
+                drawings = page_drawings(its)
+                for p in plans:
+                    drawing = match_drawing(p.get("unit"), drawings) or match_drawing(p["name"], drawings)
+                    key = _slug(p.get("unit") or p["name"])
+                    avail = _avail(p["available"], date.today()) if p.get("available") else None
+                    data = ObservationData(address=addr, kind="apartment", term="long", property_name=s.get("name"),
+                                           floor_plan=p["name"], unit=p.get("unit"), beds=p.get("beds"),
+                                           baths=p.get("baths"), sqft=p.get("sqft"), available_from=avail,
+                                           furnished=p.get("furnished"),
+                                           extra={"site": sid, "platform": "render", "area": f"{sid}#render",
+                                                  "available_label": p.get("available"), "model": model,
+                                                  **fee_extra(p),
+                                                  "clicked": sorted({c for it in its for c in it.get("clicked") or []}),
+                                                  **({"floorplan_image": drawing} if drawing else {}),
+                                                  **({"page_restriction": prx} if prx else {}),
+                                                  **({"page_parking": ppk} if ppk else {})})
+                    append_observation(conn, run, "direct", f"{sid}:r:{key}", data, url=url, price=p.get("price"),
+                                       price_basis="month" if p.get("price") else None, raw_path=str(raw_path),
+                                       commit=False)
+                    n_obs += 1
+                conn.commit()  # this site's rows, before the next site's Claude call: never hold the write lock across it
+                oc = "ok" if plans else "no_plans"
+                per_area[f"{sid}#render"] = {"state": STATE_OF[oc], "items": len(plans), "outcome": oc, **info}
+                report[sid] = [_line(p) for p in plans] if plans else "no plans on the page"
+                if prx and plans:
+                    report[sid].append(f"who may rent: {prx['value']}"
+                                       + (f' "{prx["evidence"]}"' if prx.get("evidence") else ""))
+    except Exception as e:  # close the run (its commits keep the sites read so far), then re-raise
         conn.commit()
-        finish_run(conn, run, "error", {"areas": per_area, "observations": n_obs, **paid, "apify_usd": settle(paid["apify_runs"])},
-                   est_cost=round((res.cost_usd or 0) + spent, 4), error=str(e))
-        raise Blocker(str(e)) from e
-    except Exception as e:  # close the run (its commit keeps the sites read so far), then re-raise
-        finish_run(conn, run, "error", {"areas": per_area, "observations": n_obs, **paid, "apify_usd": settle(paid["apify_runs"])},
-                   est_cost=round((res.cost_usd or 0) + spent, 4), error=repr(e)[:500])
+        finish_run(conn, run, "error", counts(), est_cost=round(apify_cost + spent, 4), error=repr(e)[:500])
         raise
     conn.commit()
-    finish_run(conn, run, "ok", {"areas": per_area, "observations": n_obs, "items": len(res.items), **paid, "apify_usd": settle(paid["apify_runs"])},
-               est_cost=round((res.cost_usd or 0) + spent, 4))
+    if claude_err:
+        finish_run(conn, run, "error", counts(), est_cost=round(apify_cost + spent, 4), error=str(claude_err)[:500])
+        raise Blocker(str(claude_err)) from claude_err
+    status = "ok" if ran else "error"  # no batch ran at all: every site stays not_returned (transient)
+    finish_run(conn, run, status, counts(), est_cost=round(apify_cost + spent, 4),
+               error="; ".join(warnings)[:500] if status == "error" else None)
     identity.run(conn)
-    return {"run_id": run, "apify_usd": res.cost_usd, "claude_usd": round(spent, 4), "observations": n_obs,
+    return {"run_id": run, "apify_usd": round(apify_cost, 4), "claude_usd": round(spent, 4), "observations": n_obs,
+            "actor_runs": len(chunks), "runs_started": ran, "usd_per_run": share, "warnings": warnings,
             "marked_duplicate": marked,
             "outcomes": {sid: {k: v for k, v in a.items() if k != "state"} for sid, a in
                          ((k[: -len("#render")], a) for k, a in per_area.items())},

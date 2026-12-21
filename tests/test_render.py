@@ -179,7 +179,7 @@ def test_render_deadline_scales_with_sites_and_apify_gets_it(monkeypatch):
     from aptfinder.intake import apify
     from aptfinder.intake.render import run_timeout, site_outcome
 
-    assert run_timeout(10) == 1800 and run_timeout(53) == 45 * 53 and run_timeout(125) == 45 * 125
+    assert run_timeout(4) == 900 and run_timeout(10) == 900 and run_timeout(20) == 900 and run_timeout(53) == 45 * 53 and run_timeout(125) == 45 * 125
     sent = {}
 
     class C:
@@ -200,3 +200,117 @@ def test_render_deadline_scales_with_sites_and_apify_gets_it(monkeypatch):
     o = site_outcome("https://a.example/", [], [], "", run_status="ABORTED")
     assert o["outcome"] == "not_returned" and "ABORTED" in o["error"]
     assert "no item" in site_outcome("https://a.example/", [], [], "")["error"]
+
+
+# ---------------------------------------------------------------- batches of sites, actor runs in parallel
+import json  # noqa: E402
+
+
+def _batch_setup(conn, monkeypatch, tmp_path, n_sites, run_actor):
+    from aptfinder import settings
+    from aptfinder.intake import render
+
+    sites = {f"s{k}": {"url": f"https://s{k}.example/", "name": f"S{k}"} for k in range(n_sites)}
+    monkeypatch.setattr(render, "load_sites", lambda **k: sites)
+    monkeypatch.setattr(render, "precheck_many", lambda urls: {sid: {"outcome": "proceed"} for sid in urls})
+    monkeypatch.setattr(render, "load_sources", lambda: {"spend": {"reserve_usd": 0.3}})
+    monkeypatch.setattr(render, "spend_room", lambda sources, cap: (cap, None))
+    monkeypatch.setattr("aptfinder.intake.apify.run_actor", run_actor)
+    monkeypatch.setattr(render, "ask", lambda name, text, model, cap: (
+        [{"name": "Plan A", "beds": 1, "sqft": 700, "price": 3000}], None, 0.001, None))
+    monkeypatch.setattr(render, "_site_address", lambda conn, sid, s: (f"1 {sid} St, Palo Alto", None))
+    monkeypatch.setattr(render.identity, "run", lambda conn: {})
+    monkeypatch.setattr(render, "settle", lambda recs: round(sum(r["usd"] or 0 for r in recs), 4))  # no Apify call
+    monkeypatch.setattr(settings, "RAW_DIR", tmp_path / "raw")
+    return render, sites
+
+
+def _items(run_input):
+    return [{"site": u["userData"]["site"], "kind": "start", "status": 200, "url": u["url"],
+             "text": "Plan A 1 bed 700 sqft $3,000 per month. " * 10} for u in run_input["startUrls"]]
+
+
+def test_render_batches_run_at_once_under_a_cap_split_up_front(conn, monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from aptfinder.intake.apify import ActorRun
+
+    state = {"now": 0, "peak": 0, "caps": [], "timeouts": [], "memory": set(), "sizes": []}
+    lock = threading.Lock()
+
+    def run_actor(actor, run_input, *, max_items, max_charge_usd, timeout_s, memory_mb, **kw):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            state["caps"].append(max_charge_usd)
+            state["timeouts"].append(timeout_s)
+            state["memory"].add(memory_mb)
+            state["sizes"].append(len(run_input["startUrls"]))
+        time.sleep(0.2)
+        with lock:
+            state["now"] -= 1
+        return ActorRun(actor, f"r{run_input['startUrls'][0]['userData']['site']}", "SUCCEEDED", _items(run_input),
+                        0.03, None, "u", usage_usd=0.03)
+
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 10, run_actor)
+    plan = render.render(conn, dry_run=True, max_apify_usd=0.9, batch=4, parallel=32)
+    assert plan["actor_runs"] == 3 and plan["usd_per_run"] == 0.3
+    t = time.monotonic()
+    res = render.render(conn, max_apify_usd=0.9, batch=4, parallel=32)
+    assert time.monotonic() - t < 0.5  # 3 runs of 0.2 s at once, not 0.6 s one after another
+    assert state["peak"] == 3 and state["caps"] == [0.3, 0.3, 0.3] and sorted(state["sizes"]) == [2, 4, 4]
+    assert state["timeouts"] == [900, 900, 900] and state["memory"] == {2048}
+    assert res["actor_runs"] == res["runs_started"] == 3 and res["warnings"] == [] and res["observations"] == 10
+    assert all(o["outcome"] == "ok" for o in res["outcomes"].values()) and len(res["outcomes"]) == 10
+    assert len(list((tmp_path / "raw" / "render").glob("run*_00?.json"))) == 3
+    row = conn.execute("SELECT status, counts FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    c = json.loads(row["counts"])
+    assert row["status"] == "ok" and len(c["apify_runs"]) == 3 and c["usd_per_run"] == 0.3
+    # --parallel 1: one run after another
+    state.update(peak=0, caps=[])
+    render.render(conn, sites=list(sites), max_apify_usd=0.9, batch=4, parallel=1)
+    assert state["peak"] == 1
+
+
+def test_render_a_refused_batch_is_a_warning_and_the_others_are_kept(conn, monkeypatch, tmp_path):
+    from aptfinder.intake.apify import ActorRun
+
+    def run_actor(actor, run_input, **kw):
+        if any(u["userData"]["site"] == "s4" for u in run_input["startUrls"]):
+            raise RuntimeError("Apify refused to start apify/playwright-scraper: HTTP 402 "
+                               "actor-memory-limit-exceeded: By launching this job you will exceed the memory limit")
+        return ActorRun(actor, "r", "SUCCEEDED", _items(run_input), 0.03, None, "u", usage_usd=0.03)
+
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 10, run_actor)
+    res = render.render(conn, max_apify_usd=0.9, batch=4, parallel=32)
+    assert res["runs_started"] == 2 and len(res["warnings"]) == 1
+    assert "batch 2 (s4, s5, s6, s7)" in res["warnings"][0] and "memory limit" in res["warnings"][0]
+    refused = {sid for sid, o in res["outcomes"].items() if o["outcome"] == "not_returned"}
+    assert refused == {"s4", "s5", "s6", "s7"} and "no Apify run" in res["outcomes"]["s4"]["error"]
+    assert {sid for sid, o in res["outcomes"].items() if o["outcome"] == "ok"} == set(sites) - refused
+    # transient: --retry-failed picks exactly those
+    last = render.last_outcomes(conn)
+    assert {s for s, _ in render.select(list(sites), last, retry_failed=True)} == refused
+
+
+def test_render_a_claude_failure_keeps_the_other_runs(conn, monkeypatch, tmp_path):
+    import pytest
+
+    from aptfinder.intake.apify import ActorRun
+    from aptfinder.intake.discover import Blocker
+
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 8, lambda actor, run_input, **kw: ActorRun(
+        actor, "r", "SUCCEEDED", _items(run_input), 0.03, None, "u", usage_usd=0.03))
+
+    def ask(name, text, model, cap):
+        raise Blocker("claude call failed: error_max_budget_usd")
+
+    monkeypatch.setattr(render, "ask", ask)
+    with pytest.raises(Blocker):
+        render.render(conn, max_apify_usd=0.9, batch=4, parallel=32)
+    row = conn.execute("SELECT status, counts FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    c = json.loads(row["counts"])
+    assert row["status"] == "error" and len(c["apify_runs"]) == 2 and c["apify_usd"] == 0.06  # both runs' charge
+    assert {a["outcome"] for a in c["areas"].values()} == {"not_read"}
+    assert len(list((tmp_path / "raw" / "render").glob("*.json"))) == 2

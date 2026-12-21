@@ -66,7 +66,8 @@ def test_render_commits_each_site_before_the_next_claude_call(conn, tmp_path, mo
         return [], {"value": "income", "evidence": "This community is income restricted."}, 0.0, None
 
     monkeypatch.setattr(render, "load_sites", lambda **k: sites)
-    monkeypatch.setattr(render, "run_actor", lambda *a, **k: ActorRun(
+    monkeypatch.setattr(render, "spend_room", lambda sources, cap: (cap, None))
+    monkeypatch.setattr("aptfinder.intake.apify.run_actor", lambda *a, **k: ActorRun(
         "x", "r1", "SUCCEEDED", [{"site": s, "url": v["url"], "text": "Plan A $3,000 700 sqft"
                                   + (" This community is income restricted." if s == "b" else "")}
                                  for s, v in sites.items()], 0.0, {}, "u"))
