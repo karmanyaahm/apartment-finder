@@ -226,6 +226,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "coverage":
         print_coverage(conn)
         return
+    if getattr(args, "partial", False):
+        from .partial import skipped_areas
+
+        if not skipped_areas():  # a box config without the marks would quietly run (and pay for) every area
+            raise SystemExit("--partial: no area carries partial_skip in config/areas.toml; nothing would be left out")
     if args.cmd == "followup":
         from .extract import after_steps
 

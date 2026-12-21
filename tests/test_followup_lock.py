@@ -32,3 +32,15 @@ def test_reentrant_in_one_thread_and_no_lock_in_memory(tmp_path):
             pass
     with exclusive(connect(":memory:"), "followup"):
         pass
+
+
+def test_pending_appends_are_committed_before_waiting(tmp_path):
+    from aptfinder.store import start_run
+
+    c = connect(tmp_path / "c.db")
+    init_db(c)
+    start_run(c, "intake", "x", {})  # leaves nothing open itself; open one by hand
+    c.execute("INSERT INTO runs (component, source, started_at, status, params) VALUES ('intake','y','t','running','{}')")
+    assert c.in_transaction
+    with exclusive(c, "followup"):
+        assert not c.in_transaction

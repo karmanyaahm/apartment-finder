@@ -39,7 +39,8 @@ actor = "solidcode/craigslist-scraper"
 radius_miles = 1.5      # a ZIP's own search radius around its centre (what a circle must hold)
 max_results = 4000      # the sweep's maxResults; a run that returns this many is partial (no area credited)
 max_usd_per_run = 6.0   # this source's own per-run cap (spend.max_usd_per_run would cut a sweep at ~660 rows)
-timeout_s = 3600        # 20 rows with details took 38 s; a sweep of ~2,500 needs well over the 900 s default
+timeout_s = 3600        # 300-row runs took 86 to 202 s (1.5 to 3.5 rows/s): a ~2,500-row sweep 12 to 28 min
+usd_per_result = 0.0018 # FREE-tier price: a sweep whose rows cost 90% of its cap counts as stopped by the cap
 sweep = [
   { id = "rwc_mv", lat = 37.4118, lon = -122.1826, miles = 8 },            # Redwood City to Mountain View (15 ZIPs)
   { id = "rwc_santa_clara", lat = 37.4226, lon = -122.1297, miles = 12 },  # + San Carlos, Sunnyvale, Santa Clara

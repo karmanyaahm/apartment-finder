@@ -84,12 +84,16 @@ def test_sweep_is_one_run_deduped_and_credits_every_zip(conn, cl):
     assert tags == {"1": "94301", "2": "94041"}
 
 
-@pytest.mark.parametrize("why", ["max_results", "charge_cap", "aborted"])
-def test_cut_short_sweep_credits_no_zip(conn, cl, why):
+@pytest.mark.parametrize("why", ["max_results", "charge_cap", "lagging_charge", "aborted"])
+def test_cut_short_sweep_credits_no_zip(conn, cl, why, monkeypatch):
     calls, plan = cl
     plan["items"] = [item(i) for i in range(50 if why == "max_results" else 3)]
     if why == "charge_cap":
         plan["usd"] = 5.9
+    if why == "lagging_charge":  # SUCCEEDED, under max_results, usage not yet posted, but the rows used the cap
+        plan["items"] = [item(i) for i in range(45)]
+        plan["usd"] = 0.01
+        monkeypatch.setitem(CFG, "max_usd_per_run", 0.08)
     if why == "aborted":
         plan["status"] = "ABORTED"
     ps = [a for a in zips() if a.id == "94301"]
@@ -129,3 +133,11 @@ def test_cli_partial_leaves_marked_areas_out(conn, tmp_path, capsys, monkeypatch
     line = next(ln for ln in out.splitlines() if ln.startswith("zillow: 15 areas"))
     assert "94086" not in line and "94070" not in line and "94301" in line
     assert "--partial leaves out 7" in out
+
+
+def test_partial_refused_when_no_area_is_marked(tmp_path, monkeypatch):
+    from aptfinder.intake import cli, partial
+
+    monkeypatch.setattr(partial, "skipped_areas", lambda *a, **k: {})
+    with pytest.raises(SystemExit, match="no area carries partial_skip"):
+        cli.main(["--db", str(tmp_path / "t.db"), "run", "zillow", "--partial", "--dry-run"])

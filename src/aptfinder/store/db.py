@@ -77,6 +77,10 @@ def exclusive(conn: sqlite3.Connection, name: str):
     rl, st = _EXCLUSIVE.setdefault(key, (threading.RLock(), [0, None]))
     with rl:
         if st[0] == 0:
+            # never wait on the lock holding uncommitted appends: the holder would wait on our write lock (deadlock
+            # until the 300 s busy timeout); the logs are append-only, so committing what is pending is safe
+            if conn.in_transaction:
+                conn.commit()
             st[1] = open(key, "a")
             fcntl.flock(st[1], fcntl.LOCK_EX)
         st[0] += 1

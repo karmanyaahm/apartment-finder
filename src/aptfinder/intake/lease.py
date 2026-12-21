@@ -306,7 +306,9 @@ def craigslist_fetch(cfg: dict[str, Any], areas: list, cap_each: int, max_usd: f
     for it in run.items:
         seen.setdefault(it.get("postId") or id(it), it)
     run.items = list(seen.values())
-    capped = (run.usage_usd or 0.0) >= 0.95 * max_usd
+    # stopped by its charge cap? Apify's usage lags the run's end (the validation run read $0.015 at SUCCEEDED,
+    # $0.030 settled), so also judge by what the rows cost at the dearest tier (`usd_per_result`)
+    capped = max(run.usage_usd or 0.0, n * cfg.get("usd_per_result", 0.0018)) >= 0.9 * max_usd
     run.complete = run.status == "SUCCEEDED" and n < run_input["maxResults"] and not capped
     return run
 
