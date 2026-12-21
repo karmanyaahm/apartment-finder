@@ -30,7 +30,8 @@ from .base import load_sources, spend_room
 SOURCE = "zillow_detail"
 ACTOR = "delicious_zebu/zillow-property-details-scraper"
 RENTAL = {"FOR_RENT"}  # any other explicit status means the listing is no longer for rent here
-BATCH = 150  # zpids per actor run: a timeout (run_actor aborts at timeout_s) loses little
+BATCH = 25  # zpids per actor run (2026-12-20: was 150, ~10 min a run; runs now go PARALLEL at a time)
+PARALLEL = 12  # concurrent actor runs (256 MB each; the account allows 32 jobs, other sources run beside)
 TIMEOUT_S = 1800
 
 
@@ -177,11 +178,11 @@ def active_zpids(conn: sqlite3.Connection) -> list[str]:
 
 
 def fetch(conn: sqlite3.Connection, *, max_usd: float, batch: int = BATCH, limit: int | None = None,
-          refetch: bool = False, dry_run: bool = False) -> dict[str, Any]:
+          refetch: bool = False, dry_run: bool = False, parallel: int = PARALLEL) -> dict[str, Any]:
     """Fetch the detail page of every active Zillow listing without one yet (`refetch`: all of them), `batch` zpids
-    per actor run, under the budget guard before each run. One `runs` row (component intake, source zillow_detail,
+    per actor run, `parallel` runs at a time, each capped at its share of `max_usd` (split up front). One `runs` row (component intake, source zillow_detail,
     scope targeted)."""
-    from .apify import run_actor, run_record, settle
+    from .apify import run_parallel, run_record, settle
     from .base import event_cost
 
     zpids = active_zpids(conn)
@@ -202,18 +203,26 @@ def fetch(conn: sqlite3.Connection, *, max_usd: float, batch: int = BATCH, limit
     warnings: list[str] = []
     spent, est = 0.0, 0.0
     try:
-        for k in range(0, len(todo), batch):
-            chunk = todo[k:k + batch]
-            room, why = spend_room(sources, max_usd - spent)
-            if why:
-                warnings.append(f"stopped before zpids {k + 1}-{len(todo)}: {why}")
-                break
-            run = run_actor(actor, {"zpids": chunk}, max_items=len(chunk), max_charge_usd=room, timeout_s=TIMEOUT_S)
+        chunks = [todo[k:k + batch] for k in range(0, len(todo), batch)]
+        room, why = spend_room(sources, max_usd)
+        if why:
+            warnings.append(f"stopped before zpids 1-{len(todo)}: {why}")
+            chunks = []
+        share = round(room / len(chunks), 4) if chunks else 0.0  # split up front: parallel runs never exceed the cap
+        counts["usd_per_run"] = share
+        jobs = [(actor, {"zpids": c}, {"max_items": len(c), "max_charge_usd": share, "timeout_s": TIMEOUT_S})
+                for c in chunks]
+        for i, run in run_parallel(jobs, parallel):  # each run ingested here, one at a time, as it ends
+            chunk, k = chunks[i], i * batch
+            if isinstance(run, Exception):
+                warnings.append(f"zpids {k + 1}-{k + len(chunk)}: no run ({run})"[:300])
+                counts["failed"] += len(chunk)
+                continue
             cost = event_cost(actor, run.charged_events) or (run.cost_usd or 0.0)
             est += cost
             spent += max(cost, run.usage_usd or 0.0)  # the cap counts the larger of real and estimate
             counts["apify_usd"] = round(counts["apify_usd"] + (run.usage_usd or 0.0), 4)
-            path = raw_dir / f"run{run_id}_{k // batch + 1:02d}.json"
+            path = raw_dir / f"run{run_id}_{i + 1:02d}.json"
             path.write_text(json.dumps({"actor": actor, "zpids": chunk, "apify_run": run.run_id, "status": run.status,
                                         "cost_usd": cost, "items": run.items}))
             got = {zpid_of(i): i for i in run.items if isinstance(i, dict) and zpid_of(i)}

@@ -29,7 +29,8 @@ from .base import load_sources, spend_room
 
 SOURCE = "zillow_building"
 ACTOR = "delicious_zebu/zillow-property-details-scraper"
-BATCH = 150
+BATCH = 25  # buildings per actor run (2026-12-20: was 150)
+PARALLEL = 12  # concurrent actor runs
 TIMEOUT_S = 1800
 PACIFIC = timezone(timedelta(hours=-8))
 
@@ -141,10 +142,10 @@ def targets(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def fetch(conn: sqlite3.Connection, *, max_usd: float, batch: int = BATCH, limit: int | None = None,
-          refetch: bool = False, dry_run: bool = False) -> dict[str, Any]:
+          refetch: bool = False, dry_run: bool = False, parallel: int = PARALLEL) -> dict[str, Any]:
     """Fetch the building page of every building with active Zillow bedroom rows and no page yet (`refetch`: all),
-    `batch` pages per actor run, under the budget guard before each run."""
-    from .apify import run_actor, run_record, settle
+    `batch` pages per actor run, `parallel` runs at a time, each capped at its share of `max_usd` (split up front)."""
+    from .apify import run_parallel, run_record, settle
     from .base import event_cost
 
     ts = targets(conn)
@@ -165,19 +166,26 @@ def fetch(conn: sqlite3.Connection, *, max_usd: float, batch: int = BATCH, limit
     warnings: list[str] = []
     spent, est = 0.0, 0.0
     try:
-        for k in range(0, len(todo), batch):
-            chunk = todo[k:k + batch]
-            room, why = spend_room(sources, max_usd - spent)
-            if why:
-                warnings.append(f"stopped before buildings {k + 1}-{len(todo)}: {why}")
-                break
-            want = {building_url(t["address"], t["lat"], t["lon"]): t["zpid"] for t in chunk}
-            run = run_actor(actor, {"Urls": list(want)}, max_items=len(chunk), max_charge_usd=room,
-                            timeout_s=TIMEOUT_S)
+        chunks = [todo[k:k + batch] for k in range(0, len(todo), batch)]
+        room, why = spend_room(sources, max_usd)
+        if why:
+            warnings.append(f"stopped before buildings 1-{len(todo)}: {why}")
+            chunks = []
+        share = round(room / len(chunks), 4) if chunks else 0.0  # split up front: parallel runs never exceed the cap
+        counts["usd_per_run"] = share
+        wants = [{building_url(t["address"], t["lat"], t["lon"]): t["zpid"] for t in c} for c in chunks]
+        jobs = [(actor, {"Urls": list(w)}, {"max_items": len(c), "max_charge_usd": share, "timeout_s": TIMEOUT_S})
+                for c, w in zip(chunks, wants)]
+        for i, run in run_parallel(jobs, parallel):  # each run ingested here, one at a time, as it ends
+            chunk, want, k = chunks[i], wants[i], i * batch
+            if isinstance(run, Exception):
+                warnings.append(f"buildings {k + 1}-{k + len(chunk)}: no run ({run})"[:300])
+                counts["failed"] += len(chunk)
+                continue
             cost = event_cost(actor, run.charged_events) or (run.cost_usd or 0.0)
             est += cost
             spent += max(cost, run.usage_usd or 0.0)
-            path = raw_dir / f"run{run_id}_{k // batch + 1:02d}.json"
+            path = raw_dir / f"run{run_id}_{i + 1:02d}.json"
             path.write_text(json.dumps({"actor": actor, "requested": want, "apify_run": run.run_id,
                                         "status": run.status, "cost_usd": cost,
                                         "fetched_at": datetime.now(PACIFIC).date().isoformat(),

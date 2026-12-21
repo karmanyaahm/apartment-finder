@@ -161,6 +161,21 @@ def run_actor(actor: str, run_input: dict[str, Any], *, max_items: int, max_char
     )
 
 
+def run_parallel(jobs: list[tuple[str, dict[str, Any], dict[str, Any]]], parallel: int):
+    """Run actor jobs [(actor, input, run_actor keyword args)] at most `parallel` at a time (threads waiting on Apify;
+    nothing here touches the database) and yield (index, ActorRun or the exception it raised) as each ends, so the
+    caller ingests them one by one in its own thread. Each job's `max_charge_usd` is its own share of the budget."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as ex:
+        futs = {ex.submit(lambda j=j: run_actor(j[0], j[1], **j[2])): k for k, j in enumerate(jobs)}
+        for f in as_completed(futs):
+            try:
+                yield futs[f], f.result()
+            except Exception as e:  # noqa: BLE001  one batch failing (a guard refusal, an API error) is reported
+                yield futs[f], e
+
+
 def account_remaining_usd() -> float | None:
     """Monthly Apify credit left (limit minus usage this cycle); None if the API doesn't say."""
     return credit()["left"]

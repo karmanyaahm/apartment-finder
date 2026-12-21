@@ -81,7 +81,7 @@ def test_one_page_per_zpid_raw_only_never_coverage_or_retiring(conn, fake):
     before = conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
     assert zd.fetch(conn, max_usd=1.0, dry_run=True)["to_fetch"] == 3
     res = zd.fetch(conn, max_usd=1.0, batch=2)
-    assert fake == [["122197342", "124743044"], ["466640639"]]  # the building's two rows share one page
+    assert sorted(fake) == [["122197342", "124743044"], ["466640639"]]  # the building's two rows share one page
     assert res["fetched"] == 3 and res["failed"] == 0 and res["cost_usd"] == 0.003
     assert res["stale"] == {"124743044": "FOR_SALE (2026-11-24 Price change $6,800)"}
     assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == before  # no listing, no place
@@ -262,3 +262,55 @@ def test_a_plan_row_without_beds_sends_its_plan_name_others_keep_their_text(conn
     assert d["extra"]["extracted"]["units"]["baths"] == {"value": 2, "evidence": "2 Bath", "from": "text"}
     d1 = json.loads(conn.execute("SELECT data FROM latest_obs WHERE source_id = 'verve:r:1-bed'").fetchone()["data"])
     assert d1["beds"] == 1 and "units" not in d1["extra"]["extracted"]
+
+
+def test_batches_run_in_parallel_under_a_cap_split_up_front(conn, monkeypatch, tmp_path):
+    """--parallel: runs overlap, each gets max_usd / runs as its charge cap, every result is ingested in the caller."""
+    import threading
+    import time
+
+    _zillow(conn)
+    state = {"now": 0, "peak": 0, "caps": [], "threads": set()}
+    lock = threading.Lock()
+
+    def run_actor(actor, run_input, *, max_items, max_charge_usd, **kw):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            state["caps"].append(max_charge_usd)
+        time.sleep(0.2)
+        with lock:
+            state["now"] -= 1
+        return ActorRun(actor, f"r{run_input['zpids'][0]}", "SUCCEEDED", [{"zillow_id": int(z), "home_status": "FOR_RENT",
+                        "description": "x"} for z in run_input["zpids"]], 0.0, {"page": 1}, "u", usage_usd=0.001)
+
+    monkeypatch.setattr("aptfinder.intake.apify.run_actor", run_actor)
+    monkeypatch.setattr(base, "event_cost", lambda actor, ev: 0.0)
+    monkeypatch.setattr(base, "account_remaining_usd", lambda: 5.0)
+    monkeypatch.setattr(base, "load_sources", lambda: {"spend": {"max_usd_per_run": 1.0, "reserve_usd": 1.0}})
+    monkeypatch.setattr(zd, "load_sources", base.load_sources)
+    monkeypatch.setattr(zd.settings, "RAW_DIR", tmp_path / "raw")
+    monkeypatch.setattr(zd.settings, "DATA_DIR", tmp_path)
+    t = time.monotonic()
+    res = zd.fetch(conn, max_usd=0.9, batch=1, parallel=3)
+    assert time.monotonic() - t < 0.5  # 3 runs of 0.2 s at once, not 0.6 s one after another
+    assert state["peak"] == 3 and state["caps"] == [0.3, 0.3, 0.3] and sum(state["caps"]) <= 0.9
+    assert res["fetched"] == 3 and res["usd_per_run"] == 0.3 and len(res["apify_runs"]) == 3
+    assert len(list((tmp_path / "raw" / "zillow_detail").glob("*.json"))) == 3
+
+
+def test_a_failed_batch_is_reported_and_the_others_ingested(conn, fake, monkeypatch):
+    from aptfinder.intake.apify import SpendRefused
+
+    _zillow(conn)
+    real = __import__("aptfinder.intake.apify", fromlist=["run_actor"]).run_actor
+
+    def flaky(actor, run_input, **kw):
+        if "122197342" in run_input["zpids"]:
+            raise SpendRefused("Apify credit left $0.10 minus reserve $0.30 leaves $-0.20; no run started")
+        return real(actor, run_input, **kw)
+
+    monkeypatch.setattr("aptfinder.intake.apify.run_actor", flaky)
+    res = zd.fetch(conn, max_usd=1.0, batch=1, parallel=3)
+    assert res["fetched"] == 2 and res["failed"] == 1 and res["status"] == "ok"
+    assert any("no run" in w and "no run started" in w for w in res["warnings"])

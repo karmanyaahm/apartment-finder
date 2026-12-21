@@ -14,7 +14,7 @@
   aptf-intake blueground [--stay NAME] [--no-breakdown] [--from-raw FILE] [--dry-run]  # Blueground's own JSON, free
   aptf-intake precheck [--site ID] [--dry-run]   # free: DNS + one plain GET per site; records dead / challenge
   aptf-intake extract <text source>|all [--workers 8] [--dry-run]   # Haiku reads each listing's whole entry
-  aptf-intake zillow-detail --max-usd 1.0 [--batch 150] [--limit N] [--dry-run]   # Zillow detail pages (raw only)
+  aptf-intake zillow-detail --max-usd 1.0 [--batch 25] [--parallel 12] [--limit N] [--dry-run]   # Zillow detail pages (raw only)
   aptf-intake zillow-buildings --max-usd 0.5 [--limit N] [--dry-run]   # Zillow building floor plans (raw only)
   (`run` of a text source then reads its rows automatically, `--no-extract` skips; `reparse` applies cached readings)
   (then, after any `run` or `reparse` that wrote rows: geocode new addresses (not on reparse), identity, free commute
@@ -156,7 +156,8 @@ def main(argv: list[str] | None = None) -> None:
     zd = sub.add_parser("zillow-detail", help="fetch the detail page of every active Zillow listing without one "
                                               "(Apify; raw only, read by `extract zillow`)")
     zd.add_argument("--max-usd", type=float, required=True, help="cap on Apify spend for this command")
-    zd.add_argument("--batch", type=int, default=150, help="zpids per actor run")
+    zd.add_argument("--parallel", type=int, default=12, help="actor runs at a time (the cap is split across runs)")
+    zd.add_argument("--batch", type=int, default=25, help="zpids per actor run")
     zd.add_argument("--limit", type=int, help="at most this many zpids")
     zd.add_argument("--refetch", action="store_true", help="also zpids that already have a page")
     zd.add_argument("--dry-run", action="store_true")
@@ -164,7 +165,8 @@ def main(argv: list[str] | None = None) -> None:
                                                  "price, units) of every building with active Zillow bedroom rows "
                                                  "(Apify; raw only, applied by `extract zillow`)")
     zb.add_argument("--max-usd", type=float, required=True, help="cap on Apify spend for this command")
-    zb.add_argument("--batch", type=int, default=150, help="buildings per actor run")
+    zb.add_argument("--parallel", type=int, default=12, help="actor runs at a time (the cap is split across runs)")
+    zb.add_argument("--batch", type=int, default=25, help="buildings per actor run")
     zb.add_argument("--limit", type=int, help="at most this many buildings")
     zb.add_argument("--refetch", action="store_true", help="also buildings that already have a page")
     zb.add_argument("--dry-run", action="store_true")
@@ -327,7 +329,7 @@ def main(argv: list[str] | None = None) -> None:
         from .zillow_building import fetch as fetch_buildings
 
         res = fetch_buildings(conn, max_usd=args.max_usd, batch=args.batch, limit=args.limit, refetch=args.refetch,
-                              dry_run=args.dry_run)
+                              dry_run=args.dry_run, parallel=args.parallel)
         print(json.dumps(res, indent=1, default=str))
         if res.get("warnings"):
             print("\nWARNINGS:\n  " + "\n  ".join(res["warnings"]))
@@ -340,7 +342,7 @@ def main(argv: list[str] | None = None) -> None:
         from .zillow_detail import fetch
 
         res = fetch(conn, max_usd=args.max_usd, batch=args.batch, limit=args.limit, refetch=args.refetch,
-                    dry_run=args.dry_run)
+                    dry_run=args.dry_run, parallel=args.parallel)
         print(json.dumps(res, indent=1, default=str))
         if res.get("warnings"):
             print("\nWARNINGS:\n  " + "\n  ".join(res["warnings"]))
