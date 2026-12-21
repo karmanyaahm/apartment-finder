@@ -59,7 +59,7 @@ def print_coverage(conn) -> None:
                     cells.append(f"{tag}{'*' if c['legacy'] else ''} r{c['run_id']}")
                 elif a.partial_skip:  # left out by the partial refresh on purpose: not counted as left
                     n_skip += 1
-                    cells.append("SKIP(partial)")
+                    cells.append("SKIP partial")
                 elif c:
                     left += 1
                     cells.append(f"PARTIAL r{c['run_id']}")
@@ -69,7 +69,7 @@ def print_coverage(conn) -> None:
             print(f"  {a.label[:24]:24s}" + "".join(f"{x:>13s}" for x in cells))
     reasons = sorted({a.partial_skip for a in areas if a.partial_skip})
     if n_skip:
-        print(f"\n{n_skip} area-source pairs SKIP(partial): not covered, left out by the partial refresh "
+        print(f"\n{n_skip} area-source pairs SKIP partial: not covered, left out by the partial refresh "
               f"(partial_skip in areas.toml: {'; '.join(reasons)}); a full refresh covers them.")
     print(f"\n{n_done} area-source pairs done, {left} left (TODO or PARTIAL).  * = earlier whole-city / box "
           "query; PARTIAL = cap hit or actor failed; the next `run` picks TODO and PARTIAL areas up again.")
