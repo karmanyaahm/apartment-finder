@@ -8,8 +8,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(os.environ.get("APTF_ROOT", Path(__file__).resolve().parents[2]))
-# ModeMix's key is in .env but only its gate (src/modemix_gate) reads it; never in this process's environment
-# ModeMix's key lives only in its gate's own file (src/modemix_gate); never in this process, even if .env names one
+load_dotenv(ROOT / ".env")  # APIFY_TOKEN, GOOGLE_MAPS_API_KEY, ...; variables already set win
+# ModeMix's key (a MODEMIX* line in .env) is read only by its gate (src/modemix_gate, which reads .env itself):
+# drop every MODEMIX* variable right after loading, so this process never holds one.
 for _k in [k for k in os.environ if k.upper().startswith("MODEMIX")]:
     del os.environ[_k]
 
