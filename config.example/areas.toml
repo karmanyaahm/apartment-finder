@@ -6,135 +6,190 @@
 # names 'Rains Houses', 'Menlo Oaks' (not cities).
 
 radius_km = 1.54
+# lat/lon of a ZIP: the 2020 Census ZCTA internal point (Gazetteer file), used to attribute each Craigslist sweep row
+# to its nearest ZIP (intake/lease.py craigslist_area) and to check that a sweep circle covers the ZIP.
+# partial_skip: left out by `--partial` (scripts/refresh.sh partial), shown as "skipped by partial refresh" in
+# the coverage ledger and the Pipeline panel; plain runs and the full presets still cover it.
 
 [[zip]]
 code = "94043"
+lat = 37.414028
+lon = -122.070679
 city = "Mountain View"
 stations = ["Mountain View", "San Antonio"]
 samples = 23
 
 [[zip]]
 code = "94041"
+lat = 37.38852
+lon = -122.075726
 city = "Mountain View"
 stations = ["Mountain View"]
 samples = 13
 
 [[zip]]
 code = "94306"
+lat = 37.415713
+lon = -122.130761
 city = "Palo Alto"
 stations = ["California Ave", "San Antonio"]
 samples = 13
 
 [[zip]]
 code = "94022"
+lat = 37.357461
+lon = -122.14439
 city = "Los Altos"
 stations = ["San Antonio"]
 samples = 6
 
 [[zip]]
 code = "94303"
+lat = 37.457883
+lon = -122.115097
 city = "Palo Alto"
 stations = ["California Ave", "San Antonio"]
 samples = 5
 
 [[zip]]
 code = "94040"
+lat = 37.380563
+lon = -122.085259
 city = "Mountain View"
 stations = ["Mountain View", "San Antonio"]
 samples = 3
 
 [[zip]]
 code = "94025"
+lat = 37.456392
+lon = -122.173601
 city = "Menlo Park"
 stations = ["Menlo Park", "Palo Alto"]
 samples = 27
 
 [[zip]]
 code = "94301"
+lat = 37.444136
+lon = -122.149914
 city = "Palo Alto"
 stations = ["California Ave", "Menlo Park", "Palo Alto"]
 samples = 22
 
 [[zip]]
 code = "94036"
+lat = 37.4447
+lon = -122.1615  # PO-box ZIP, no Census ZCTA: the Palo Alto main post office
 city = "Palo Alto"
 stations = ["California Ave"]
 samples = 13
 
 [[zip]]
 code = "94305"
+lat = 37.418256
+lon = -122.170871
 city = "Stanford"
 stations = ["California Ave", "Palo Alto"]
 samples = 7
 
 [[zip]]
 code = "94027"
+lat = 37.453514
+lon = -122.204756
 city = "Atherton"
 stations = ["Menlo Park"]
 samples = 6
 
 [[zip]]
 code = "94304"
+lat = 37.374694
+lon = -122.181851
 city = "Palo Alto"
 stations = ["Palo Alto"]
 samples = 2
 
 [[zip]]
 code = "94063"
+lat = 37.493306
+lon = -122.195606
 city = "Redwood City"
 stations = ["Redwood City"]
 samples = 25
 
 [[zip]]
 code = "94070"
+lat = 37.496469
+lon = -122.272556
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Redwood City"
 stations = ["Redwood City"]
 samples = 2
 
 [[zip]]
 code = "94061"
+lat = 37.461147
+lon = -122.236948
 city = "Redwood City"
 stations = ["Redwood City"]
 samples = 1
 
 [[zip]]
 code = "94062"
+lat = 37.413787
+lon = -122.2946
 city = "Redwood City"
 stations = ["Redwood City"]
 samples = 1
 
 [[zip]]
 code = "94086"
+lat = 37.371644
+lon = -122.02312
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Sunnyvale"
 stations = ["Lawrence", "Sunnyvale"]
 samples = 16
 
 [[zip]]
 code = "94085"
+lat = 37.388571
+lon = -122.017764
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Sunnyvale"
 stations = ["Lawrence", "Sunnyvale"]
 samples = 12
 
 [[zip]]
 code = "95089"
+lat = 37.409
+lon = -121.979  # no 2020 ZCTA point: approximate, north of Lawrence station
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Sunnyvale"
 stations = ["Lawrence"]
 samples = 9
 
 [[zip]]
 code = "95051"
+lat = 37.348637
+lon = -121.984368
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Santa Clara"
 stations = ["Lawrence"]
 samples = 7
 
 [[zip]]
 code = "94087"
+lat = 37.351533
+lon = -122.03694
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Sunnyvale"
 stations = ["Sunnyvale"]
 samples = 1
 
 [[zip]]
 code = "95054"
+lat = 37.39341
+lon = -121.964701
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 city = "Santa Clara"
 stations = ["Lawrence"]
 samples = 1
@@ -162,9 +217,11 @@ name = "Redwood City"
 
 [[city]]
 name = "Sunnyvale"
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 
 [[city]]
 name = "Santa Clara"
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 
 [[box]]
 id = "mountain_view"
@@ -199,10 +256,12 @@ bbox = [37.472, -122.249, 37.4997, -122.214]  # south, west, north, east
 
 [[box]]
 id = "sunnyvale"
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 station = "Sunnyvale"
 bbox = [37.3651, -122.0489, 37.3928, -122.0141]  # south, west, north, east
 
 [[box]]
 id = "lawrence"
+partial_skip = "user: partial refresh covers Redwood City to Mountain View only, 2026-12-20"
 station = "Lawrence"
 bbox = [37.3568, -122.0143, 37.3846, -121.9795]  # south, west, north, east

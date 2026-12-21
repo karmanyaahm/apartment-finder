@@ -33,8 +33,17 @@ memory_mb = 1024         # 256 MB (the default) ran out of memory after 16 of 43
 
 [craigslist]
 actor = "solidcode/craigslist-scraper"
-max_items = 300
-radius_miles = 1.5      # search radius around each ZIP's centre
+# One sweep (2026-12-20): a run searches ONE circle, the smallest of `sweep` that holds every ZIP it runs (each ZIP's
+# lat/lon in areas.toml + radius_miles), so each posting is returned and paid once; per-ZIP circles overlapped.
+# Rows go to their nearest ZIP by pin. A ZIP set no circle holds is refused (add a circle).
+radius_miles = 1.5      # a ZIP's own search radius around its centre (what a circle must hold)
+max_results = 4000      # the sweep's maxResults; a run that returns this many is partial (no area credited)
+max_usd_per_run = 6.0   # this source's own per-run cap (spend.max_usd_per_run would cut a sweep at ~660 rows)
+timeout_s = 3600        # 20 rows with details took 38 s; a sweep of ~2,500 needs well over the 900 s default
+sweep = [
+  { id = "rwc_mv", lat = 37.4118, lon = -122.1826, miles = 8 },            # Redwood City to Mountain View (15 ZIPs)
+  { id = "rwc_santa_clara", lat = 37.4226, lon = -122.1297, miles = 12 },  # + San Carlos, Sunnyvale, Santa Clara
+]
 
 [direct]
 actor = "apify/cheerio-scraper"   # generic scraper; platform parsers in intake/direct.py, sites in direct_sites.toml

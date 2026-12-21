@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime
 from typing import Any
@@ -253,11 +254,61 @@ def apartments_parse(item: dict[str, Any], cfg: dict[str, Any]) -> list[Parsed] 
 
 
 # -------------------------------------------------------------------------------------------- Craigslist
+def _miles(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Planar miles between two (lat, lon) points (69 x 54.8 miles per degree at 37.4 N)."""
+    return math.hypot((a[0] - b[0]) * 69.0, (a[1] - b[1]) * 54.8)
+
+
+def craigslist_circle(cfg: dict[str, Any], areas: list) -> dict[str, Any]:
+    """The smallest `sweep` circle of sources.toml that holds every ZIP's own search circle (its lat/lon from
+    areas.toml + radius_miles). Raises when none does: add a circle (never a silent per-ZIP fallback)."""
+    r = cfg.get("radius_miles", 1.5)
+    missing = [a.id for a in areas if a.lat is None or a.lon is None]
+    if missing:
+        raise ValueError(f"craigslist: ZIP areas without lat/lon in areas.toml: {', '.join(missing)}")
+    fits = [c for c in cfg.get("sweep") or []
+            if all(_miles((c["lat"], c["lon"]), (a.lat, a.lon)) + r <= c["miles"] for a in areas)]
+    if not fits:
+        raise ValueError(f"craigslist: no sweep circle in sources.toml holds ZIPs {', '.join(a.id for a in areas)} "
+                         f"(each ZIP's centre + {r} mi); add one to [craigslist] sweep")
+    return min(fits, key=lambda c: c["miles"])
+
+
 def craigslist_input(cfg: dict[str, Any], areas: list) -> dict[str, Any]:
-    miles = cfg.get("radius_miles", 1.5)
-    return {"startUrls": [{"url": f"https://sfbay.craigslist.org/search/apa?postal={a.id}&search_distance={miles}"}
-                          for a in areas],
-            "includeDetails": True, "maxResults": cfg.get("max_items", 300)}
+    c = craigslist_circle(cfg, areas)
+    return {"startUrls": [{"url": f"https://sfbay.craigslist.org/search/apa?lat={c['lat']}&lon={c['lon']}"
+                                  f"&search_distance={c['miles']}"}],
+            "includeDetails": True, "maxResults": cfg.get("max_results", 4000)}
+
+
+def craigslist_area(item: dict[str, Any], ids: list[str]) -> str | None:
+    """The run's ZIP whose centre is nearest the row's pin (Craigslist pins are fuzzed, so no radius test: every
+    row of a complete sweep is retirable by the next one)."""
+    from ..config import load_areas
+
+    la, lo = item.get("latitude"), item.get("longitude")
+    zips = [a for a in load_areas() if a.kind == "zip" and a.id in ids and a.lat is not None]
+    if la is None or lo is None or not zips:
+        return None
+    return min(zips, key=lambda a: _miles((la, lo), (a.lat, a.lon))).id
+
+
+def craigslist_fetch(cfg: dict[str, Any], areas: list, cap_each: int, max_usd: float, conn=None):
+    """One actor run over the sweep circle. `complete` only when the actor SUCCEEDED, returned fewer rows than
+    maxResults and was not stopped by its charge cap; a cut-short sweep credits no ZIP. Rows deduped by postId."""
+    from . import apify
+
+    run_input = craigslist_input(cfg, areas)
+    run = apify.run_actor(cfg["actor"], run_input, max_items=run_input["maxResults"], max_charge_usd=max_usd,
+                          timeout_s=cfg.get("timeout_s", 3600), memory_mb=cfg.get("memory_mb"))
+    n = len(run.items)
+    seen: dict[Any, dict[str, Any]] = {}
+    for it in run.items:
+        seen.setdefault(it.get("postId") or id(it), it)
+    run.items = list(seen.values())
+    capped = (run.usage_usd or 0.0) >= 0.95 * max_usd
+    run.complete = run.status == "SUCCEEDED" and n < run_input["maxResults"] and not capped
+    return run
 
 
 CL_KIND = {"apartment": "apartment", "condo": "apartment", "house": "house", "townhouse": "townhome",
@@ -303,7 +354,8 @@ def apartments_area(item: dict[str, Any], ids: list[str]) -> str | None:
 
 ZILLOW = Adapter(name="zillow", build_input=zillow_input, parse=zillow_parse, area_kind="zip", batch=True,
                  area_of=zillow_area)
-CRAIGSLIST = Adapter(name="craigslist", build_input=craigslist_input, parse=craigslist_parse, area_kind="zip")
+CRAIGSLIST = Adapter(name="craigslist", build_input=craigslist_input, parse=craigslist_parse, area_kind="zip",
+                     batch=True, area_of=craigslist_area, fetch=craigslist_fetch)
 
 
 # ------------------------------------------------------------- Apartments.com (memo23, no free-plan cap)

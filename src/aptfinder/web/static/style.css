@@ -173,7 +173,7 @@ td.nowrap { white-space: nowrap; }
 
 /* pipeline status */
 .panel.wide { width: min(1100px, 100%); }
-.chip.st-done { background: var(--pass); color: #fff; } .chip.st-stale { background: var(--check); color: #111; }
+.chip.st-done { background: var(--pass); color: #fff; } .chip.st-skipped { background: transparent; color: var(--muted, #888); border: 1px dashed currentColor; } .chip.st-stale { background: var(--check); color: #111; }
 .chip.st-partial { background: var(--accent); color: #fff; } .chip.st-blocked { background: var(--bad); color: #fff; }
 .chip.st-todo { background: transparent; border: 1px dashed var(--muted); color: var(--muted); }
 .stages td.cmd code { display: block; font-size: 11px; white-space: nowrap; }

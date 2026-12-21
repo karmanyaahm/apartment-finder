@@ -2,7 +2,8 @@
 
   aptf-intake coverage                         # what's done and what's left, per source and area
   aptf-intake run zillow                       # every not-yet-covered area of the source's kind, one batched run
-  aptf-intake run zillow --area 94301 --area 94025 [--reload]
+  aptf-intake run zillow --area 94301 --area 94025 [--reload] [--partial]   # --partial: skip partial_skip areas
+  aptf-intake followup                         # geocode + identity + estimates once (after --no-followup runs)
   aptf-intake reparse <source> <raw file> [--covers complete|partial|auto] [--changed-only]   # re-ingest saved output (free)
   aptf-intake discover-sites [--limit 5] [--dry-run]   # find websites of buildings in a station walk zone
   aptf-intake promote-sites [--limit 100] [--retry-failed] [--dry-run]
@@ -40,7 +41,7 @@ SHORT = {"direct": "direct", "zillow": "zillow", "apartments_com": "apts.com", "
 def print_coverage(conn) -> None:
     areas = load_areas()
     cov = coverage(conn)
-    left = n_done = 0
+    left = n_done = n_skip = 0
     for kind in ("zip", "city", "box", "site"):
         srcs = [s for s, a in ADAPTERS.items() if a.area_kind == kind and not skipped(s)]
         mine = [a for a in areas if a.kind == kind]
@@ -56,6 +57,9 @@ def print_coverage(conn) -> None:
                     n_done += 1
                     tag = "empty" if c["state"] == "empty" else c["date"][5:]
                     cells.append(f"{tag}{'*' if c['legacy'] else ''} r{c['run_id']}")
+                elif a.partial_skip:  # left out by the partial refresh on purpose: not counted as left
+                    n_skip += 1
+                    cells.append("SKIP(partial)")
                 elif c:
                     left += 1
                     cells.append(f"PARTIAL r{c['run_id']}")
@@ -63,6 +67,10 @@ def print_coverage(conn) -> None:
                     left += 1
                     cells.append("TODO")
             print(f"  {a.label[:24]:24s}" + "".join(f"{x:>13s}" for x in cells))
+    reasons = sorted({a.partial_skip for a in areas if a.partial_skip})
+    if n_skip:
+        print(f"\n{n_skip} area-source pairs SKIP(partial): not covered, left out by the partial refresh "
+              f"(partial_skip in areas.toml: {'; '.join(reasons)}); a full refresh covers them.")
     print(f"\n{n_done} area-source pairs done, {left} left (TODO or PARTIAL).  * = earlier whole-city / box "
           "query; PARTIAL = cap hit or actor failed; the next `run` picks TODO and PARTIAL areas up again.")
 
@@ -72,6 +80,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--db", default=str(settings.DB_PATH))
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("coverage", help="done / left per source and area")
+    sub.add_parser("followup", help="the free steps after intake, once: geocode new addresses, rebuild identity, "
+                                    "commute estimates for new places (after parallel runs with --no-followup)")
     sub.add_parser("credit", help="the Apify credit guard's numbers now (live, no actor run): credit left, reserve, "
                                   "room for the next run")
     r = sub.add_parser("run")
@@ -79,6 +89,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--area", action="append", default=[],
                    help="area id (ZIP, city name, box id or site id); default every area of the source's kind")
     r.add_argument("--reload", action="store_true", help="include areas already covered")
+    r.add_argument("--partial", action="store_true", help="the partial refresh: leave out areas marked partial_skip "
+                   "in areas.toml (direct: sites in them, and sites whose last render was no_plans/dead/blocked)")
     r.add_argument("--max-items", type=int)
     r.add_argument("--max-usd", type=float)
     r.add_argument("--dry-run", action="store_true", help="show which areas would run, spend nothing")
@@ -165,6 +177,8 @@ def main(argv: list[str] | None = None) -> None:
                                                                "timed out, empty, not returned)")
     rd.add_argument("--residential", action="store_true", help="through Apify's residential proxy (sites that block "
                                                               "the datacenter one; billed by traffic, images skipped)")
+    rd.add_argument("--partial", action="store_true", help="leave out sites in partial_skip areas and sites whose "
+                                                          "last render was no_plans, dead or blocked")
     rd.add_argument("--dry-run", action="store_true")
     rr = sub.add_parser("render-restriction", help="read who may rent (income, senior, ...) again from the raw page "
                                                    "text of sites already rendered (Claude Haiku, no Apify)")
@@ -191,6 +205,7 @@ def main(argv: list[str] | None = None) -> None:
     pm = sub.add_parser("prometheus", help="Prometheus own sites: units and prices from Prometheus's availability "
                                            "JSON, one direct request per site (no Apify, no page scraping)")
     pm.add_argument("--site", action="append", default=[], help="site id (repeatable); default every Prometheus site")
+    pm.add_argument("--partial", action="store_true", help="leave out sites in partial_skip areas")
     pm.add_argument("--dry-run", action="store_true")
     bg = sub.add_parser("blueground", help="Blueground units in the station boxes from Blueground's own search JSON, "
                                            "quoted for each [blueground] stay (direct, sequential, no Apify)")
@@ -208,6 +223,11 @@ def main(argv: list[str] | None = None) -> None:
     init_db(conn)
     if args.cmd == "coverage":
         print_coverage(conn)
+        return
+    if args.cmd == "followup":
+        from .extract import after_steps
+
+        print(after_steps(conn, args.db))
         return
     if args.cmd == "credit":
         from .apify import credit
@@ -233,9 +253,14 @@ def main(argv: list[str] | None = None) -> None:
         from .render import render
 
         try:
+            from .partial import skipped_sites
+
+            left_out = skipped_sites(conn) if args.partial else {}
             res = render(conn, sites=args.site or None, model=args.model, max_claude_usd=args.max_usd,
                          max_apify_usd=args.max_usd, dry_run=args.dry_run, retry_failed=args.retry_failed,
-                         residential=args.residential)
+                         residential=args.residential, exclude=set(left_out))
+            if left_out:
+                res["left_out_by_partial"] = left_out
         except Blocker as e:
             raise SystemExit(f"BLOCKED: {e}")
         print(json.dumps(res, indent=1, default=str))
@@ -278,7 +303,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "prometheus":
         from .prometheus import read
 
-        print(json.dumps(read(conn, sites=args.site or None, dry_run=args.dry_run), indent=1, default=str))
+        from .partial import skipped_sites
+        from .prometheus import prometheus_sites
+
+        sites = args.site or None
+        if args.partial:
+            out = skipped_sites(conn, outcomes=False)
+            sites = [s for s in (sites or prometheus_sites()) if s not in out]
+            print(json.dumps({"left_out_by_partial": {s: w for s, w in out.items() if s in prometheus_sites()}}))
+            if not sites:
+                raise SystemExit("nothing to run: every Prometheus site is left out by --partial")
+        print(json.dumps(read(conn, sites=sites, dry_run=args.dry_run), indent=1, default=str))
         return
 
     if args.cmd == "blueground":
@@ -358,6 +393,14 @@ def main(argv: list[str] | None = None) -> None:
     adapter = ADAPTERS[args.source]
     areas = load_areas()
     pick = [a for a in areas if a.kind == adapter.area_kind and (not args.area or a.id in args.area)]
+    if args.partial:
+        from .partial import leave_out
+
+        out = leave_out(conn, adapter.area_kind)
+        if out:
+            print(f"{args.source}: --partial leaves out {len(out)}: "
+                  + "; ".join(f"{k} ({v})" for k, v in out.items() if any(a.id == k for a in pick)))
+        pick = [a for a in pick if a.id not in out]
     if not args.reload:
         cov = coverage(conn)
         pick = [a for a in pick if not done(cov, args.source, a.id)]
@@ -367,7 +410,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.dry_run:
         return
     # identity: rebuilt once, by the after-intake hook below (after_steps)
-    res = run_source(conn, adapter, pick, max_items=args.max_items, max_usd=args.max_usd, rebuild_identity=False)
+    from .apify import SpendRefused
+
+    try:
+        res = run_source(conn, adapter, pick, max_items=args.max_items, max_usd=args.max_usd, rebuild_identity=False)
+    except SpendRefused as e:  # a fetch that does not catch it itself: the run is closed as error, nothing half-done
+        raise SystemExit(f"BLOCKED: {args.source}: {e}")
     print(json.dumps({"run_id": res.run_id, "status": res.status, "cost_usd": res.cost_usd, **res.counts},
                      indent=1))
     if res.warnings:

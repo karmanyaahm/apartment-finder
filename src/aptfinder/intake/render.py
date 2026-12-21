@@ -453,7 +453,8 @@ def site_text(pages: list[dict[str, Any]]) -> str:
 
 def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
            max_claude_usd: float = 1.0, max_apify_usd: float = 1.0, dry_run: bool = False,
-           retry_failed: bool = False, residential: bool = False) -> dict[str, Any]:
+           retry_failed: bool = False, residential: bool = False, exclude: set[str] | None = None) -> dict[str, Any]:
+    """`exclude`: site ids left out (the partial refresh, `intake/partial.py`)."""
     all_sites = load_sites(duplicates=True)
     dups = {sid: s["duplicate_of"] for sid, s in all_sites.items() if s.get("duplicate_of")}
     marked = {} if dry_run else mark_duplicates(conn)
@@ -461,7 +462,7 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     for sid, s in all_sites.items():
         if s.get("platform") in SKIP_PLATFORMS:
             continue
-        if (sites and sid not in sites) or sid in dups:  # a duplicate is never fetched (mark_duplicates)
+        if (sites and sid not in sites) or sid in dups or sid in (exclude or ()):  # a duplicate is never fetched
             continue
         cands.append(sid)
     last = last_outcomes(conn)

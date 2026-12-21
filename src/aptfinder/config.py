@@ -178,6 +178,9 @@ class Area(BaseModel):
     city: str | None = None
     bbox: list[float] | None = None
     slug: str | None = None  # box: Airbnb place slug for the search URL (default Palo-Alto--CA)
+    lat: float | None = None  # zip: the ZIP's centre (Census ZCTA point): Craigslist sweep attribution and cover check
+    lon: float | None = None
+    partial_skip: str | None = None  # why `--partial` (the partial refresh preset) leaves this area out
 
 
 CHECK_RETRY = {"blocked", "timeout", "error", "not_fetched", "empty"}  # a discovered site's page not fetched yet
@@ -303,9 +306,11 @@ def load_sites(config_dir: Path | None = None, *, duplicates: bool = False) -> d
 def load_areas(config_dir: Path | None = None) -> list[Area]:
     """Every intake area; a source covers every area of its own kind (`Adapter.area_kind`)."""
     raw = _toml((config_dir or settings.CONFIG_DIR) / "areas.toml")
-    out = [Area(kind="zip", id=z["code"], label=f"{z['code']} {z['city']}", city=z["city"]) for z in raw.get("zip", [])]
-    out += [Area(kind="city", id=c["name"], label=c["name"], city=c["name"]) for c in raw.get("city", [])]
-    out += [Area(kind="box", id=b["id"], label=f"{b['station']} station zone", bbox=b["bbox"], slug=b.get("slug"))
-            for b in raw.get("box", [])]
+    out = [Area(kind="zip", id=z["code"], label=f"{z['code']} {z['city']}", city=z["city"], lat=z.get("lat"),
+                lon=z.get("lon"), partial_skip=z.get("partial_skip")) for z in raw.get("zip", [])]
+    out += [Area(kind="city", id=c["name"], label=c["name"], city=c["name"], partial_skip=c.get("partial_skip"))
+            for c in raw.get("city", [])]
+    out += [Area(kind="box", id=b["id"], label=f"{b['station']} station zone", bbox=b["bbox"], slug=b.get("slug"),
+                 partial_skip=b.get("partial_skip")) for b in raw.get("box", [])]
     out += [Area(kind="site", id=d["id"], label=d.get("name", d["id"])) for d in load_sites(config_dir).values()]
     return out

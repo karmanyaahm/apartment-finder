@@ -1886,7 +1886,7 @@ function wireVbtns(box) {
 }
 
 /* ---------------------------------------------------------------- pipeline status */
-const STATE_LABEL = { done: "done", stale: "stale", partial: "partial", todo: "todo", blocked: "blocked" };
+const STATE_LABEL = { done: "done", stale: "stale", partial: "partial", todo: "todo", blocked: "blocked", skipped: "skipped" };
 const stChip = (st, text) => `<span class="chip st-${esc(st)}">${esc(text || STATE_LABEL[st] || st)}</span>`;
 const day = (ts) => (ts ? esc(String(ts).slice(0, 10)) : '<span class="muted">never</span>');
 const cmdList = (cmds) => (cmds || []).map((c) => `<code>${esc(c)}</code>`).join("");
@@ -1910,12 +1910,12 @@ async function openPipeline() {
   const matrix = Object.entries(d.intake.sources).filter(([, ss]) => ss.length).map(([kind, ss]) => {
     const rows = d.intake.rows.filter((r) => r.kind === kind);
     if (!rows.length) return "";
-    const cell = (c) => stChip(c.state, c.state === "todo" ? "todo" : c.empty ? "empty"
+    const cell = (c) => stChip(c.state, c.state === "skipped" ? `skipped (partial)${c.date ? " " + c.date.slice(5) : ""}` : c.state === "todo" ? "todo" : c.empty ? "empty"
       : `${c.state === "partial" ? "partial " : ""}${(c.date || "").slice(5)}`);
     return `<div class="scroll-x"><table>
       <tr><th>${esc(kind)} area</th>${ss.map((s) => `<th>${esc(s)}</th>`).join("")}</tr>
       ${rows.map((r) => `<tr><td>${esc(r.area)}</td>
-        ${ss.map((s) => `<td class="cell" title="${r.cells[s].run_id ? `run ${r.cells[s].run_id}` : "never covered"}">${cell(r.cells[s])}</td>`).join("")}</tr>`).join("")}
+        ${ss.map((s) => `<td class="cell" title="${esc(r.cells[s].why || (r.cells[s].run_id ? `run ${r.cells[s].run_id}` : "never covered"))}">${cell(r.cells[s])}</td>`).join("")}</tr>`).join("")}
     </table></div>`;
   }).join("");
   const runs = `<div class="scroll-x"><table><tr><th>source</th><th>area kind</th><th>runs</th><th>last ok run</th><th>last status</th><th>cost</th></tr>
@@ -1939,7 +1939,7 @@ async function openPipeline() {
   body.innerHTML = `<div class="pipe">
     <h2>Pipeline status ${updating ? `<span id="pipe-upd" class="muted small">${SPIN}updating…</span>` : ""}</h2>
     <p class="muted small">Computed now from the logs (${esc(d.now.slice(0, 16).replace("T", " "))} UTC). Website, own-site and Google counts are over places inside a station walk zone. Stale = older than ${d.stale_days} days.
-      ${["done", "partial", "stale", "todo", "blocked"].map((s) => stChip(s)).join(" ")}</p>
+      ${["done", "partial", "stale", "todo", "blocked", "skipped"].map((s) => stChip(s)).join(" ")}</p>
     ${stuck}${statusBlock(S.status)}
     <h3>Commute times: Google samples, KNN for the rest <button id="k-help" class="help-btn" title="How this works" aria-label="How this works">?</button></h3>${computeBlock()}
     <h3>Search areas</h3><div id="areas-map" class="areas-map"></div><div id="areas-legend" class="small"></div>

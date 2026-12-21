@@ -51,8 +51,8 @@ def _fresh(ts: str | None, now: datetime) -> str:
 
 
 def _roll(states: list[str]) -> str:
-    """A stage's state from its parts' states."""
-    s = set(states)
+    """A stage's state from its parts' states (`skipped`: left out by the partial refresh, not counted)."""
+    s = set(states) - {"skipped"}
     if not s or s == {"todo"}:
         return "todo"
     if s == {"done"}:
@@ -231,9 +231,12 @@ def overview(conn: sqlite3.Connection, now: datetime | None = None, *, places: l
                     st = "partial"
                 else:
                     st = _fresh(c["date"], now)
+                if st != "done" and a.partial_skip:  # left out by the partial refresh on purpose: not stale/todo
+                    st = "skipped"
                 cells[s] = {"state": st, "date": c["date"] if c else None, "run_id": c["run_id"] if c else None,
-                            "items": c.get("items") if c else None, "empty": bool(c) and c["state"] == "empty"}
-                if st != "done":
+                            "items": c.get("items") if c else None, "empty": bool(c) and c["state"] == "empty",
+                            **({"why": f"skipped by partial refresh: {a.partial_skip}"} if st == "skipped" else {})}
+                if st not in ("done", "skipped"):
                     todo_cmds.setdefault(f"{INTAKE} run {s}" + (" --reload" if st == "stale" else ""), None)
             rows.append({"area": a.label, "area_id": a.id, "kind": kind, "cells": cells})
     all_cells = [c["state"] for r in rows for c in r["cells"].values()]
@@ -244,7 +247,8 @@ def overview(conn: sqlite3.Connection, now: datetime | None = None, *, places: l
         src_rows.append({"source": s, "area_kind": ADAPTERS[s].area_kind, **info})
     stage("intake", "Intake (aggregators)", _roll(all_cells),
           f"{n['done']} done, {n['stale']} stale, {n['partial']} partial, {n['todo']} todo "
-          f"of {len(all_cells)} area-source pairs", list(todo_cmds),
+          f"of {len(all_cells)} area-source pairs" + (f"; {n['skipped']} skipped by partial refresh"
+                                                      if n["skipped"] else ""), list(todo_cmds),
           counts=dict(n), cost=round(sum(r["cost"] for r in src_rows if r["source"] != "direct"), 2))
 
     # 3. identity (intake runs it inline too, so its state comes from the data, not its run rows): an unlinked

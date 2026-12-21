@@ -15,7 +15,7 @@ from ..config import Area, load_areas
 from ..store import COMMIT_EVERY, append_observation, finish_run, start_run
 from ..store.keys import content_hash
 from ..store.models import ObservationData
-from .apify import ActorRun, account_remaining_usd, run_actor, run_record, settle
+from .apify import ActorRun, SpendRefused, account_remaining_usd, run_actor, run_record, settle
 
 API_PRICE_CACHE: dict[str, dict[str, float]] = {}
 
@@ -171,7 +171,8 @@ def run_source(conn: sqlite3.Connection, adapter: Adapter, areas: list[Area], *,
     the caller rebuilds it (the CLI's after-intake hook), so it runs once per run."""
     sources = load_sources()
     cfg = sources[adapter.name]
-    cap = max_usd if max_usd is not None else sources["spend"]["max_usd_per_run"]
+    # a source's own `max_usd_per_run` (Craigslist's one sweep) replaces spend.max_usd_per_run; --max-usd beats both
+    cap = max_usd if max_usd is not None else cfg.get("max_usd_per_run", sources["spend"]["max_usd_per_run"])
     cap_each = max_items or cfg.get("max_items", 200)
     bad = [a.id for a in areas if a.kind != adapter.area_kind]
     if bad:
@@ -199,12 +200,18 @@ def run_source(conn: sqlite3.Connection, adapter: Adapter, areas: list[Area], *,
                     counts["areas"][aid] = {"items": 0, "state": "not_reached"}
                 continue
             # the per-area cap also goes into the actor's own input (its maxResults etc.), not only Apify's maxItems
-            if adapter.fetch:
-                run = adapter.fetch({**cfg, "max_items": cap_each}, group, cap_each, remaining, conn)
-            else:
-                run = run_actor(cfg["actor"], adapter.build_input({**cfg, "max_items": cap_each}, group),
-                                max_items=cap_each * len(group), max_charge_usd=remaining,
-                                memory_mb=cfg.get("memory_mb"))
+            try:
+                if adapter.fetch:
+                    run = adapter.fetch({**cfg, "max_items": cap_each}, group, cap_each, remaining, conn)
+                else:
+                    run = run_actor(cfg["actor"], adapter.build_input({**cfg, "max_items": cap_each}, group),
+                                    max_items=cap_each * len(group), max_charge_usd=remaining,
+                                    memory_mb=cfg.get("memory_mb"))
+            except SpendRefused as e:  # the credit guard (another process may have spent it): stop cleanly
+                warnings.append(f"stopped before {', '.join(gids)}: {e}")
+                for aid in gids:
+                    counts["areas"][aid] = {"items": 0, "state": "not_reached"}
+                continue
             cost = (event_cost(cfg["actor"], run.charged_events) if cfg.get("actor") else 0.0) or (run.cost_usd or 0.0)
             est += cost
             if adapter.apify:  # Apify's real charge; the cap counts whichever of real and estimate is larger
