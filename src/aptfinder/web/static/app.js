@@ -2024,8 +2024,8 @@ function statusHtml(d) {
     return `${n} wait on ${esc(cellLabel(k))}${sampleable.has(md) ? " (tick it to sample it)" : " (not a grid column: no sample can route it; check by hand or change the goal's option)"}`;
   }).join("; ");
   const total = (x) => `<td><b>${err(x)} · ${x.undecided} undecided</b><br>${x.done ? '<span class="chip pass">done</span>'
-    : x.undecided && !Object.values(x.cells).some((c) => c.verdict.state === "run") ? '<span class="muted">settled for the ticked cells</span>'
-    : '<span class="chip needs_check">not done</span>'}${x.undecided ? `<br><span class="small">by goal: ${goals(x)}${Object.keys(x.unticked).length ? `; ${untickedNote(x)}` : ""}</span>` : ""}</td>`;
+    : !Object.values(x.cells).some((c) => c.verdict.state === "run") ? '<span class="muted" title="no sample of a ticked cell would pick a place">settled</span>'
+    : '<span class="chip needs_check">not done</span>'}<br><span class="small">undecided by goal: ${goals(x)}${Object.keys(x.unticked).length ? `; ${untickedNote(x)}` : ""}</span></td>`;
   return `<table><tr><th>ticked cell</th>${SCOPES.map(([, l]) => `<th>${l}</th>`).join("")}</tr>
     ${keys.map((k) => `<tr><td>${esc(cellLabel(k))}</td>${SCOPES.map(([s]) => cell(d[s].cells[k] || {})).join("")}</tr>`).join("")}
     <tr><td><b>all cells</b></td>${SCOPES.map(([s]) => total(d[s])).join("")}</tr></table>
@@ -2340,6 +2340,7 @@ async function pollCompute() {
     : `<span class="reason fail">Stopped ${esc(what)}: ${esc(r.error || "unknown error")}${r.new_trips ? ` (${r.new_trips} new trips kept)` : ""}</span>`;
   await loadPlaces().catch(() => {});
   loadComputeLog();
+  loadKnnStatus(); loadAccuracy();  // the new routes change what still needs a sample
 }
 async function loadComputeLog() {
   const box = $("#c-log");

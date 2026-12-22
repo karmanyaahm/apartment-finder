@@ -355,15 +355,17 @@ def _p(items: list[tuple[float, float]] | None) -> dict[str, float | None]:
     return {"p90": round(_quantile(items, 0.9), 1), "p99": round(_quantile(items, 0.99), 1)}
 
 
-def commute_status(trips: dict, pairs: list[Pair], keys: list[str], h: dict, loo_of, est_of, plan_cost
-                   ) -> dict[str, Any]:
+def commute_status(trips: dict, pairs: list[Pair], keys: list[str], h: dict, loo_of, est_of, plan_cost,
+                   goals: list[str] = ()) -> dict[str, Any]:
     """The panel's table for one scope: per checked cell, the p90 / p99 expected error over the scope's places
     (error_items), the places waiting on it (hinges) and a verdict: 'done' when none waits and p99 <= DONE_P99_MIN;
     else 'run' with the cheaper of cover (400 m) and refine that picks any place (`plan_cost(method, pair)` ->
     (places, elements)); else 'settled' (no sample would pick a place: what is left is KNN's measured error at places
     refine skips, or a time no sampling decides). A total row pools every cell, and lists the pairs places wait on
-    that are not checked. `loo_of(pair)`, `est_of(pair)`: the cell's distributions (cached by the caller)."""
+    that are not checked. `loo_of(pair)`, `est_of(pair)`: the cell's distributions (cached by the caller); `goals`:
+    the goals with a must-have commute rule, listed in `by_goal` even at 0."""
     hc = hinge_counts(h, keys, pairs)
+    hc["by_goal"] = {**{g: 0 for g in goals}, **hc["by_goal"]}  # a goal with a commute rule shows its 0 too
     cells: dict[str, Any] = {}
     pooled: list[tuple[float, float]] | None = []
     for pair in pairs:

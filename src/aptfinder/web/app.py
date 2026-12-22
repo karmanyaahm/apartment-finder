@@ -1628,7 +1628,8 @@ def create_app(db_path: str | Path | None = None, redact: dict[str, str] | None 
             lambda p: cached(f"knn_loo_samples|{'|'.join(p)}",
                              lambda: loo_samples(all_trips(), located(), sampling.cell_keys(all_trips(), p))),
             lambda p: cached(f"est_errors|{'|'.join(p)}",
-                             lambda: sampling.estimate_errors(conn, sampling.cell_keys(all_trips(), p))), cost)
+                             lambda: sampling.estimate_errors(conn, sampling.cell_keys(all_trips(), p))), cost,
+            sorted(sampling.hard_limits(cfg)))
 
     @app.post("/api/knn/status")
     def knn_status(body: SampleIn) -> dict[str, Any]:

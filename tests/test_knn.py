@@ -391,6 +391,9 @@ def test_hinges_count_places_waiting_only_on_a_commute_and_the_plan_settles_them
     assert row["undecided"] == 1 and row["verdict"]["state"] == "run" and (row["p90"], row["p99"]) == (0.0, 0.0)
     st = commute_status(t, [pair], sorted(loc), {}, lambda p: [(0.0, 0.5)], lambda p: [3.0], lambda m, p: (0, 0))
     assert st["cells"][f"{META}|drive"]["verdict"]["state"] == "done" and st["done"]
+    st = commute_status(t, [pair], sorted(loc), {}, lambda p: [(0.0, 0.5)], lambda p: [3.0], lambda m, p: (0, 0),
+                        ["lease"])
+    assert st["by_goal"] == {"lease": 0}
 
 
 def test_a_place_with_no_time_and_no_neighbour_within_the_radius_gets_the_far_estimate_through_the_band():
