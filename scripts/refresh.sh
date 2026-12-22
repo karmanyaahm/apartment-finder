@@ -29,7 +29,7 @@ cmd_for() {  # the shell command of one source's process
   local s="$1" run="$INTAKE run $1 --reload --no-extract --no-followup $flag"
   case "$s" in
     zillow) echo "$run && $INTAKE zillow-detail --max-usd 1.0 && $INTAKE zillow-buildings --max-usd 0.5" ;;
-    direct) echo "$run && $INTAKE render --max-usd 1.0 --parallel 12 $flag" ;;  # 12: see design.md "Refresh presets"
+    direct) echo "$run && $INTAKE render --max-usd 1.5 --parallel 12 $flag" ;;  # 12: see design.md "Refresh presets"
     prometheus) echo "$INTAKE prometheus $flag" ;;
     blueground) echo "$INTAKE blueground" ;;
     *) echo "$run" ;;

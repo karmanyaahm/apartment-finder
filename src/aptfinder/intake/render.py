@@ -477,7 +477,7 @@ def site_text(pages: list[dict[str, Any]]) -> str:
 
 
 def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
-           max_claude_usd: float = 1.0, max_apify_usd: float = 1.0, dry_run: bool = False,
+           max_claude_usd: float = 1.0, max_apify_usd: float = 1.5, dry_run: bool = False,
            retry_failed: bool = False, residential: bool = False, exclude: set[str] | None = None,
            batch: int = BATCH, parallel: int = PARALLEL) -> dict[str, Any]:
     """`exclude`: site ids left out (the partial refresh, `intake/partial.py`). The picked sites are cut into

@@ -174,7 +174,8 @@ def main(argv: list[str] | None = None) -> None:
                                        "and prices with Claude Haiku")
     rd.add_argument("--site", action="append", default=[], help="site id (repeatable); default every site")
     rd.add_argument("--model", default="haiku")
-    rd.add_argument("--max-usd", type=float, default=1.0, help="cap for each of Apify and Claude")
+    rd.add_argument("--max-usd", type=float, default=1.5, help="cap on Apify spend (split across the actor runs)")
+    rd.add_argument("--max-claude-usd", type=float, default=1.0, help="cap on Claude spend")
     rd.add_argument("--retry-failed", action="store_true", help="only sites whose last render failed (blocked, "
                                                                "timed out, empty, not returned)")
     rd.add_argument("--residential", action="store_true", help="through Apify's residential proxy (sites that block "
@@ -266,7 +267,7 @@ def main(argv: list[str] | None = None) -> None:
             from .partial import skipped_sites
 
             left_out = skipped_sites(conn) if args.partial else {}
-            res = render(conn, sites=args.site or None, model=args.model, max_claude_usd=args.max_usd,
+            res = render(conn, sites=args.site or None, model=args.model, max_claude_usd=args.max_claude_usd,
                          max_apify_usd=args.max_usd, dry_run=args.dry_run, retry_failed=args.retry_failed,
                          residential=args.residential, exclude=set(left_out), batch=args.batch,
                          parallel=args.parallel)
