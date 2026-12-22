@@ -5,7 +5,8 @@ minus `spend.reserve_usd`), and its charge cap is cut to what the guard allows. 
 `maxTotalChargeUsd` only for pay-per-event actors, so `run_actor` also aborts a run whose `usageTotalUsd`
 reaches the cap while it polls (platform-billed actors such as apify/playwright-scraper). Residential proxy
 traffic is not in `usageTotalUsd` until after the run, so a residential browser run is checked up front instead
-(`est_usd`: pages x RESIDENTIAL_USD_PER_PAGE must fit the room).
+(`est_usd`, the caller's estimate, must fit the run's cap: pages x RESIDENTIAL_USD_PER_PAGE for most callers, render's
+RESIDENTIAL_USD_PER_SITE a site).
 """
 
 from __future__ import annotations

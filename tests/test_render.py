@@ -314,3 +314,107 @@ def test_render_a_claude_failure_keeps_the_other_runs(conn, monkeypatch, tmp_pat
     assert row["status"] == "error" and len(c["apify_runs"]) == 2 and c["apify_usd"] == 0.06  # both runs' charge
     assert {a["outcome"] for a in c["areas"].values()} == {"not_read"}
     assert len(list((tmp_path / "raw" / "render").glob("*.json"))) == 2
+
+
+# ---------------------------------------------------------------- residential proxy, picked automatically
+def _proxy_run(conn, areas, started, proxy=None):
+    params = {"render": True, "areas": list(areas), **({"proxy": proxy} if proxy else {})}
+    conn.execute("INSERT INTO runs (started_at, finished_at, component, source, params, counts, status) "
+                 "VALUES (?, ?, 'intake', 'direct', ?, ?, 'ok')",
+                 (started, started, json.dumps(params), json.dumps({"areas": areas})))
+
+
+def test_residential_is_derived_from_the_outcome_records(conn):
+    from aptfinder.intake.render import last_outcomes, needs_residential
+
+    t0, t1, t2 = "2026-11-01T10:00:00+00:00", "2026-12-01T10:00:00+00:00", "2026-12-21T10:00:00+00:00"
+    _proxy_run(conn, {"b#render": {"state": "failed", "outcome": "blocked", "http_status": 403},
+                      "bt#render": {"state": "failed", "outcome": "blocked", "http_status": 403},
+                      "flip#render": {"state": "failed", "outcome": "blocked"},
+                      "dc#render": {"state": "complete", "outcome": "ok", "items": 2}}, t0, proxy="datacenter")
+    # legacy: a --residential run recorded the proxy on the run only (the five sites of 2026-12-21)
+    _proxy_run(conn, {"legacy#render": {"state": "complete", "outcome": "ok", "items": 3}}, t1, proxy="residential")
+    _proxy_run(conn, {"bt#render": {"state": "failed", "outcome": "timeout", "proxy": "residential"},
+                      "flip#render": {"state": "complete", "outcome": "ok", "items": 1, "proxy": "datacenter"},
+                      "never_blocked#render": {"state": "failed", "outcome": "timeout", "proxy": "datacenter"}}, t2)
+    last = last_outcomes(conn)
+    assert needs_residential(last["b"])  # last outcome blocked
+    assert needs_residential(last["bt"])  # blocked, then a residential timeout: stays residential
+    assert needs_residential(last["legacy"]) and last["legacy"]["proxy"] == "residential"
+    assert not needs_residential(last["flip"])  # its last ok render went through the datacenter proxy
+    assert not needs_residential(last["dc"]) and not needs_residential(last["never_blocked"])
+    assert not needs_residential(None)
+
+
+def _proxy_runner(state):
+    from aptfinder.intake.apify import ActorRun
+
+    def run_actor(actor, run_input, *, max_items, max_charge_usd, est_usd=None, **kw):
+        res = run_input["proxyConfiguration"].get("apifyProxyGroups") == ["RESIDENTIAL"]
+        sids = [u["userData"]["site"] for u in run_input["startUrls"]]
+        state.append({"residential": res, "sites": sids, "cap": max_charge_usd, "est": est_usd,
+                      "hooks": "preNavigationHooks" in run_input})
+        if res:  # run_actor's own up-front check: the estimate must fit the run's share
+            assert est_usd is not None and est_usd <= max_charge_usd
+        else:
+            assert est_usd is None
+        return ActorRun(actor, "r", "SUCCEEDED", _items(run_input), 0.03, None, "u", usage_usd=0.03)
+    return run_actor
+
+
+def test_residential_sites_get_their_own_batches_and_a_share_that_fits(conn, monkeypatch, tmp_path):
+    state = []
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 10, _proxy_runner(state))
+    _proxy_run(conn, {"s1#render": {"state": "failed", "outcome": "blocked", "http_status": 403},
+                      "s6#render": {"state": "complete", "outcome": "ok", "items": 2, "proxy": "residential"},
+                      "s7#render": {"state": "complete", "outcome": "ok", "items": 2, "proxy": "datacenter"}},
+               "2099-01-01T00:00:00+00:00")
+    plan = render.render(conn, sites=list(sites), dry_run=True, max_apify_usd=1.5, batch=4, parallel=32)
+    assert plan["residential"] == {"s1": "last render blocked", "s6": "last render went residential"}
+    assert plan["actor_runs"] == 3 and plan["residential_runs"] == 1  # [s1, s6], then 8 datacenter sites in 2
+    assert plan["usd_per_residential_run"][0] >= 0.16 and plan["estimated_apify_usd"] >= 0.16
+    assert any("residential: last render blocked" in why for sid, _, why in plan["sites"] if sid == "s1")
+    res = render.render(conn, sites=list(sites), max_apify_usd=1.5, batch=4, parallel=32)
+    assert res["warnings"] == [] and res["residential_runs"] == 1 and res["observations"] == 10
+    resi = [r for r in state if r["residential"]]
+    assert len(resi) == 1 and sorted(resi[0]["sites"]) == ["s1", "s6"] and resi[0]["hooks"]
+    assert resi[0]["est"] == 0.16
+    assert sorted(s for r in state if not r["residential"] for s in r["sites"]) == sorted(set(sites) - {"s1", "s6"})
+    assert {r["cap"] for r in state if not r["residential"]} == {plan["usd_per_run"]}
+    assert res["outcomes"]["s1"]["proxy"] == "residential" and res["outcomes"]["s0"]["proxy"] == "datacenter"
+    last = render.last_outcomes(conn)  # s1 rendered ok through residential: it stays residential
+    assert render.needs_residential(last["s1"]) and not render.needs_residential(last["s0"])
+
+
+def test_residential_flag_forces_every_site_and_no_record_means_datacenter(conn, monkeypatch, tmp_path):
+    state = []
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 6, _proxy_runner(state))
+    plan = render.render(conn, dry_run=True, max_apify_usd=1.5, batch=4)
+    assert plan["residential"] == {} and plan["residential_runs"] == 0 and plan["usd_per_residential_run"] == []
+    render.render(conn, sites=["s0", "s1"], max_apify_usd=1.5, batch=4)
+    assert [r["residential"] for r in state] == [False]
+    state.clear()
+    plan = render.render(conn, sites=list(sites), dry_run=True, residential=True, max_apify_usd=1.5, batch=4)
+    assert set(plan["residential"]) == set(sites) and plan["residential_runs"] == 2
+    res = render.render(conn, sites=list(sites), residential=True, max_apify_usd=1.5, batch=4)
+    assert res["warnings"] == [] and all(r["residential"] for r in state) and len(state) == 2
+
+
+def test_a_residential_batch_over_the_room_is_refused_up_front_the_others_run(conn, monkeypatch, tmp_path):
+    from aptfinder.intake import apify
+
+    state = []
+    real = _proxy_runner(state)
+
+    def run_actor(actor, run_input, *, max_charge_usd, est_usd=None, **kw):
+        if est_usd and est_usd > max_charge_usd:  # run_actor's own check
+            raise apify.SpendRefused(f"estimated ${est_usd:.2f} (residential proxy) is more than ${max_charge_usd}")
+        return real(actor, run_input, max_charge_usd=max_charge_usd, est_usd=est_usd, **kw)
+
+    render, sites = _batch_setup(conn, monkeypatch, tmp_path, 6, run_actor)
+    _proxy_run(conn, {f"s{k}#render": {"state": "failed", "outcome": "blocked"} for k in range(4)},
+               "2099-01-01T00:00:00+00:00")
+    res = render.render(conn, sites=list(sites), max_apify_usd=0.2, batch=4)  # 0.32 + one datacenter run > 0.2
+    assert len(res["warnings"]) == 1 and "residential proxy" in res["warnings"][0]
+    assert {s for s, o in res["outcomes"].items() if o["outcome"] == "not_returned"} == {"s0", "s1", "s2", "s3"}
+    assert res["outcomes"]["s4"]["outcome"] == "ok"

@@ -9,7 +9,10 @@ anything that applies, books, contacts or signs in: AGENTS.md rule 7), scrolls t
 site's own floor-plans page once, and up to MAX_UNIT_PAGES per-plan unit lists ("View apartments"), all inside the
 community's own path. Avalon sites are skipped: their page data already gives every unit exactly. The sites go
 BATCH to an actor run, up to PARALLEL runs at once (the crawler is CPU-bound at 2 GB, so one long run is slow and
-parallel runs cost about the same); a batch Apify refuses to start leaves its sites `not_returned`.
+parallel runs cost about the same); a batch Apify refuses to start leaves its sites `not_returned`. A site that
+needs Apify's residential proxy (`needs_residential`: its last outcome was `blocked`, or its last `ok`/`no_plans`
+render went through residential) goes residential automatically, in batches of its own (the proxy is set per run);
+`--residential` sends every site through it.
 
 Each site's outcome is recorded in the run's counts (`areas['<site>#render']`): `ok`, `no_plans`, or a transient
 failure (`blocked`, `timeout`, `empty`, `not_returned`, `error`, `not_read`) with the HTTP status and the
@@ -46,7 +49,7 @@ from .. import identity, settings
 from ..config import PRECHECK_SKIP, load_sites
 from ..store import append_observation, finish_run, start_run
 from ..store.models import ObservationData
-from .apify import (RESIDENTIAL_USD_PER_PAGE, SpendRefused, browser_proxy, classify_failure, failed_requests,
+from .apify import (SpendRefused, browser_proxy, classify_failure, failed_requests,
                     log_errors, run_record, same_url, settle)
 from .base import load_sources, spend_room
 from ..plans import match_drawing
@@ -338,6 +341,9 @@ BATCH = 4  # sites per actor run: 125 sites make 32 runs
 PARALLEL = 32  # actor runs at a time: the account's 32 jobs, 32 x 2048 MB = its 64 GB (decision log 2026-12-21)
 USD_PER_S = 0.2293 / 1806.6  # observed charge of one 2048 MB run (Apify LCbZTCoUIVhpYx1Me, 2026-12-21)
 STARTUP_S = 45  # an actor run's start-up (container, browser launch) at 2 GB, about 30 to 60 s
+# Apify charge of one site through the residential proxy, compute included: measured one site a run on 2026-12-21
+# at $0.008 (no plans) to $0.063, $0.053 mean with plans; $0.08 leaves ~25% over the highest (decision log)
+RESIDENTIAL_USD_PER_SITE = 0.08
 
 
 def run_timeout(n_sites: int) -> int:
@@ -345,10 +351,24 @@ def run_timeout(n_sites: int) -> int:
     return max(MIN_RUN_S, SECS_PER_SITE * n_sites)
 
 
-def estimate_usd(n_sites: int, n_runs: int) -> float:
+def estimate_usd(n_sites: int, n_runs: int, n_residential: int = 0) -> float:
     """Apify charge expected for a render: compute time (2 GB, CPU-bound, SECS_PER_SITE a site) plus each run's
-    start-up, at the observed rate."""
-    return round((SECS_PER_SITE * n_sites + STARTUP_S * n_runs) * USD_PER_S, 2)
+    start-up, at the observed rate, for the datacenter sites; RESIDENTIAL_USD_PER_SITE for each residential one."""
+    return round((SECS_PER_SITE * n_sites + STARTUP_S * n_runs) * USD_PER_S
+                 + RESIDENTIAL_USD_PER_SITE * n_residential, 2)
+
+
+def needs_residential(o: dict[str, Any] | None) -> bool:
+    """A site goes through the residential proxy when its last outcome was blocked, or its last ok / no_plans
+    render used residential (`last_outcomes`' `residential`, which other failures carry over)."""
+    return bool(o and o.get("residential"))
+
+
+def split_cap(room: float, weights: list[float]) -> list[float]:
+    """Each actor run's share of the Apify room, in proportion to its expected charge: when the room covers the
+    sum, every run gets at least its estimate (a residential run must, or run_actor refuses it up front)."""
+    total = sum(weights) or 1.0
+    return [round(room * w / total, 4) for w in weights]
 PAGE_BUDGET = {"start": 12000, "floorplans": 12000, "units": 6000}  # characters of each page sent to Haiku
 OUTCOME_LABEL = {"ok": "plans found", "no_plans": "rendered, no plans offered", "blocked": "blocked",
                  "timeout": "timed out", "empty": "rendered almost no text", "not_returned": "no page returned",
@@ -371,20 +391,31 @@ def describe(o: dict[str, Any]) -> str:
 
 
 def last_outcomes(conn) -> dict[str, dict[str, Any]]:
-    """site id -> its latest render outcome {outcome, at, run_id, http_status, error, plans}. Runs before outcomes
-    were recorded: state complete -> ok, empty -> no_plans, partial -> not_read, failed -> not_returned."""
+    """site id -> its latest render outcome {outcome, at, run_id, http_status, error, plans, proxy, residential}.
+    Runs before outcomes were recorded: state complete -> ok, empty -> no_plans, partial -> not_read, failed ->
+    not_returned. `proxy`: the site's own record, else its run's `params.proxy` (runs before 2026-12-21).
+    `residential` (needs the residential proxy): set by `blocked`, set to the proxy used by `ok` / `no_plans`, and
+    carried over by any other outcome."""
     old = {"complete": "ok", "empty": "no_plans", "partial": "not_read", "failed": "not_returned"}
     out: dict[str, dict[str, Any]] = {}
-    for r in conn.execute("SELECT id, started_at, counts FROM runs WHERE component = 'intake' AND source = 'direct' "
-                          "AND json_extract(params, '$.render') AND counts IS NOT NULL ORDER BY id"):
+    for r in conn.execute("SELECT id, started_at, params, counts FROM runs WHERE component = 'intake' AND "
+                          "source = 'direct' AND json_extract(params, '$.render') AND counts IS NOT NULL ORDER BY id"):
+        run_proxy = (json.loads(r["params"] or "{}") or {}).get("proxy")
         for area, a in (json.loads(r["counts"]).get("areas") or {}).items():
             if not area.endswith("#render"):
                 continue
+            sid = area[: -len("#render")]
             oc = a.get("outcome") or old.get(a.get("state"), "not_returned")
-            out[area[: -len("#render")]] = {"outcome": oc, "at": r["started_at"], "run_id": r["id"],
-                                            "http_status": a.get("http_status"), "error": a.get("error"),
-                                            "plans": a.get("items"),
-                                            **({"duplicate_of": a["duplicate_of"]} if a.get("duplicate_of") else {})}
+            proxy = a.get("proxy") or (run_proxy if run_proxy in ("residential", "datacenter") else None)
+            res = (out.get(sid) or {}).get("residential", False)
+            if oc == "blocked":
+                res = True
+            elif oc in DONE:
+                res = proxy == "residential"
+            out[sid] = {"outcome": oc, "at": r["started_at"], "run_id": r["id"],
+                        "http_status": a.get("http_status"), "error": a.get("error"), "plans": a.get("items"),
+                        "proxy": proxy, "residential": res,
+                        **({"duplicate_of": a["duplicate_of"]} if a.get("duplicate_of") else {})}
     return out
 
 
@@ -501,14 +532,40 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     order = [(sid, "asked for") for sid in cands] if sites else select(cands, last, retry_failed=retry_failed)
     pick = {sid: all_sites[sid] for sid, _ in order}
     batch = max(1, batch)
+    # residential: every site when forced, else the sites whose record says they need it
+    res_why = {sid: "--residential" if residential else
+               "last render blocked" if last[sid]["outcome"] == "blocked" else
+               "last render went residential" if last[sid]["outcome"] in DONE else
+               f"carried over ({last[sid]['outcome']} after a blocked or residential render)"
+               for sid in cands if residential or needs_residential(last.get(sid))}
+
+    def batches(ids: list[str]) -> tuple[list[list[str]], list[bool]]:
+        """Residential sites in batches of their own (one proxy per actor run), then the datacenter ones."""
+        res_ids = [sid for sid in ids if sid in res_why]
+        dc_ids = [sid for sid in ids if sid not in res_why]
+        res_c = [res_ids[k:k + batch] for k in range(0, len(res_ids), batch)]
+        dc_c = [dc_ids[k:k + batch] for k in range(0, len(dc_ids), batch)]
+        return res_c + dc_c, [True] * len(res_c) + [False] * len(dc_c)
+
+    def weight(c: list[str], res: bool) -> float:  # a run's expected charge; datacenter: as a full batch
+        return RESIDENTIAL_USD_PER_SITE * len(c) if res else (SECS_PER_SITE * batch + STARTUP_S) * USD_PER_S
+
     if dry_run or not pick:
-        n_runs = -(-len(pick) // batch)
-        return {"sites": [(sid, all_sites[sid]["url"], why) for sid, why in order],
-                "done": {sid: describe(last[sid]) for sid in cands if sid not in pick and sid in last},
+        chunks, is_res = batches(list(pick))
+        shares = split_cap(max_apify_usd, [weight(c, r) for c, r in zip(chunks, is_res)]) if chunks else []
+        n_res = sum(len(c) for c, r in zip(chunks, is_res) if r)
+        n_dc_runs = is_res.count(False)
+        return {"sites": [(sid, all_sites[sid]["url"], why + ("; residential: " + res_why[sid] if sid in res_why
+                                                              else "")) for sid, why in order],
+                "residential": {sid: res_why[sid] for sid, _ in order if sid in res_why},
+                "done": {sid: describe(last[sid]) + ("; residential" if sid in res_why else "")
+                         for sid in cands if sid not in pick and sid in last},
                 "duplicates": {sid: f"duplicate of {c}" for sid, c in dups.items()}, "marked_duplicate": marked,
-                "actor_runs": n_runs, "parallel": min(parallel, n_runs),
-                "usd_per_run": round(max_apify_usd / n_runs, 4) if n_runs else 0.0,
-                "estimated_apify_usd": estimate_usd(len(pick), n_runs),
+                "actor_runs": len(chunks), "residential_runs": len(chunks) - n_dc_runs,
+                "parallel": min(parallel, len(chunks)),
+                "usd_per_run": next((sh for sh, r in zip(shares, is_res) if not r), 0.0),
+                "usd_per_residential_run": [sh for sh, r in zip(shares, is_res) if r],
+                "estimated_apify_usd": estimate_usd(len(pick) - n_res, n_dc_runs, n_res),
                 "estimated_claude_usd": round(0.006 * len(pick), 2)}
     # the free precheck (DNS, one plain GET): a dead domain is recorded, not sent to Apify
     pre = precheck_many({sid: s["url"] for sid, s in pick.items()})
@@ -521,14 +578,15 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
     pick = {sid: s for sid, s in pick.items() if sid not in stopped}
     run = start_run(conn, "intake", "direct", {"areas": list(areas), "render": True, "scope": "partial",
                                                "actor": ACTOR, "model": model, "batch": batch, "parallel": parallel,
-                                               "proxy": "residential" if residential else "datacenter"})
+                                               "proxy": "residential" if residential else "auto"})
     if not pick:
         finish_run(conn, run, "ok", {"areas": per_area, "observations": 0}, est_cost=0.0)
         return {"run_id": run, "apify_usd": 0.0, "claude_usd": 0.0, "observations": 0, "sites": report,
                 "outcomes": {k[: -len("#render")]: a for k, a in per_area.items()}, "marked_duplicate": marked,
                 "warnings": []}
     ids = list(pick)
-    chunks = [ids[k:k + batch] for k in range(0, len(ids), batch)]
+    chunks, is_res = batches(ids)
+    proxy_of = {sid: "residential" if r else "datacenter" for c, r in zip(chunks, is_res) for sid in c}
     warnings: list[str] = []
     paid: dict[str, Any] = {"apify_runs": []}
     apify_cost, spent, n_obs, n_items = 0.0, 0.0, 0, 0
@@ -538,32 +596,35 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
 
     def counts() -> dict[str, Any]:
         return {"areas": per_area, "observations": n_obs, "items": n_items, "actor_runs": len(chunks),
-                "usd_per_run": share, "warnings": warnings, **paid, "apify_usd": settle(paid["apify_runs"])}
+                "residential_runs": sum(is_res), "usd_per_run": share, "warnings": warnings, **paid, "apify_usd": settle(paid["apify_runs"])}
 
     share = 0.0
     try:
         room, why = spend_room(load_sources(), max_apify_usd)
         if why:  # nothing may be spent: every site stays not_returned (transient)
             raise SpendRefused(why)
-        share = round(room / len(chunks), 4)  # split up front: parallel runs together never pass the cap
+        # split up front: parallel runs together never pass the cap; residential runs get their estimate's share
+        shares = split_cap(room, [weight(c, r) for c, r in zip(chunks, is_res)])
+        share = next((sh for sh, r in zip(shares, is_res) if not r), 0.0)
         jobs = []
-        for c in chunks:
+        for c, res_run, sh in zip(chunks, is_res, shares):
             n_req = PAGES_PER_SITE * len(c)
             jobs.append((ACTOR, {"startUrls": [{"url": pick[sid]["url"], "userData": {"site": sid}} for sid in c],
-                                 "pageFunction": PAGE_FUNCTION, **browser_proxy(residential),
+                                 "pageFunction": PAGE_FUNCTION, **browser_proxy(res_run),
                                  "maxRequestsPerCrawl": n_req, "maxRequestRetries": 2, "headless": True,
                                  "pageLoadTimeoutSecs": 120, "pageFunctionTimeoutSecs": 240,
                                  "waitUntil": "domcontentloaded"},
-                         {"max_items": 2 * n_req, "max_charge_usd": share, "timeout_s": run_timeout(len(c)),
+                         {"max_items": 2 * n_req, "max_charge_usd": sh, "timeout_s": run_timeout(len(c)),
                           "memory_mb": MEMORY_MB, "clean": False, "with_log": True,
-                          "est_usd": RESIDENTIAL_USD_PER_PAGE * n_req if residential else None}))
+                          "est_usd": round(RESIDENTIAL_USD_PER_SITE * len(c), 4) if res_run else None}))
         results = run_parallel(jobs, parallel)
     except SpendRefused as e:
         results, why = iter(()), str(e)
         warnings.append(f"no actor run started: {why}"[:300])
         for sid in ids:
             per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_returned",
-                                         "http_status": None, "error": f"no Apify run: {why}"[:300], "pages": 0}
+                                         "http_status": None, "error": f"no Apify run: {why}"[:300], "pages": 0,
+                                         "proxy": proxy_of[sid]}
             report[sid] = f"no Apify run: {why}"[:300]
     ran = 0
     try:
@@ -574,7 +635,7 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
                 for sid in chunk:
                     per_area[f"{sid}#render"] = {"state": "failed", "items": 0, "outcome": "not_returned",
                                                  "http_status": None, "error": f"no Apify run: {res}"[:300],
-                                                 "pages": 0}
+                                                 "pages": 0, "proxy": proxy_of[sid]}
                     report[sid] = describe({"outcome": "not_returned", "at": None}) + f": no Apify run ({res})"[:200]
                 continue
             ran += 1
@@ -598,6 +659,7 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
                 o = site_outcome(s["url"], its, failed, res.log, run_status=res.status)
                 followed = {u for it in its for u in it.get("followed") or []}
                 info = {"http_status": o.get("http_status"), "error": o.get("error"), "pages": len(its),
+                        "proxy": proxy_of[sid],
                         "unit_pages": sum(it.get("kind") == "units" for it in its),
                         "pages_failed": [f"{f['url']}: {(f['messages'] or ['?'])[-1]}" for f in failed
                                          if any(same_url(f["url"], u) for u in followed)]}
@@ -667,7 +729,8 @@ def render(conn, *, sites: list[str] | None = None, model: str = "haiku",
                error="; ".join(warnings)[:500] if status == "error" else None)
     identity.run(conn)
     return {"run_id": run, "apify_usd": round(apify_cost, 4), "claude_usd": round(spent, 4), "observations": n_obs,
-            "actor_runs": len(chunks), "runs_started": ran, "usd_per_run": share, "warnings": warnings,
+            "actor_runs": len(chunks), "residential_runs": sum(is_res), "runs_started": ran, "usd_per_run": share,
+            "warnings": warnings,
             "marked_duplicate": marked,
             "outcomes": {sid: {k: v for k, v in a.items() if k != "state"} for sid, a in
                          ((k[: -len("#render")], a) for k, a in per_area.items())},

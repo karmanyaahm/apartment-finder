@@ -178,8 +178,9 @@ def main(argv: list[str] | None = None) -> None:
     rd.add_argument("--max-claude-usd", type=float, default=1.0, help="cap on Claude spend")
     rd.add_argument("--retry-failed", action="store_true", help="only sites whose last render failed (blocked, "
                                                                "timed out, empty, not returned)")
-    rd.add_argument("--residential", action="store_true", help="through Apify's residential proxy (sites that block "
-                                                              "the datacenter one; billed by traffic, images skipped)")
+    rd.add_argument("--residential", action="store_true", help="every site through Apify's residential proxy (billed "
+                    "by traffic, images skipped); without it, sites last blocked or last rendered through it go "
+                    "residential automatically")
     rd.add_argument("--partial", action="store_true", help="leave out sites in partial_skip areas and sites whose "
                                                           "last render was no_plans, dead or blocked")
     rd.add_argument("--batch", type=int, default=4, help="sites per actor run")
